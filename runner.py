@@ -1299,7 +1299,8 @@ def assert_revoked(c: Company, email: str, key: str, checks: list) -> list:
     return out
 
 
-def story_permission_revocation(c: Company, rng: random.Random) -> dict:
+def story_permission_revocation(c: Company, rng: random.Random, key: str | None = None,
+                               path: str | None = None, title: str = "") -> dict:
     """Owner grants one permission to one person, that person uses it, the owner
     removes it, and the same access must stop.
 
@@ -1307,9 +1308,10 @@ def story_permission_revocation(c: Company, rng: random.Random) -> dict:
     person's context and repeats the very call the grant opened.
     """
     spec = (getattr(c, "scenario", {}) or {}).get("permissionStory") or {}
-    key = spec.get("key") or "members.view"
-    path = spec.get("probePath") or f"/api/tenant/agencies/{c.agency}/team-members"
-    out: dict = {"against": c.name, "permission": key, "probe": f"GET {path}", "steps": [], "blocked": []}
+    key = key or spec.get("key") or "members.view"
+    path = path or spec.get("probePath") or f"/api/tenant/agencies/{c.agency}/team-members"
+    out: dict = {"against": c.name, "story": title or "permission grant and revocation",
+                 "permission": key, "probe": f"GET {path}", "steps": [], "blocked": []}
     owner = _actor_for(c, ("members.manage",), prefer=("owner", "admin"))
     if not owner:
         out["blocked"].append("no persona holds members.manage, so the override cannot be set")
@@ -1365,6 +1367,19 @@ def story_permission_revocation(c: Company, rng: random.Random) -> dict:
     return out
 
 
+def story_hr_window(c: Company, rng: random.Random) -> dict:
+    """A team lead is given HR visibility for a period, uses it, and loses it.
+
+    Same helper and the same after-revocation assertion as the member override
+    story; only the permission and the guarded endpoint differ.
+    """
+    spec = (getattr(c, "scenario", {}) or {}).get("hrStory") or {}
+    key = spec.get("key") or "hr.view"
+    path = spec.get("probePath") or "/api/hr/employees"
+    return story_permission_revocation(c, rng, key=key, path=path,
+                                       title="HR visibility for a period, then removed")
+
+
 def mode_seed(api: Api, companies: list[Company], args) -> dict:
     w = warmup(api)
     REC.max_requests = args.cap
@@ -1391,6 +1406,13 @@ def mode_seed(api: Api, companies: list[Company], args) -> dict:
         except SimError as e:
             perm_stories.append({"against": c.name, "blocked": [f"permission story: {e}"], "steps": []})
     info["permissionStory"] = perm_stories
+    hr_stories = []
+    for c in companies:
+        try:
+            hr_stories.append(story_hr_window(c, random.Random((hash(c.name) + 1) & 0xFFFF)))
+        except SimError as e:
+            hr_stories.append({"against": c.name, "blocked": [f"hr window story: {e}"], "steps": []})
+    info["hrWindow"] = hr_stories
     info["findings"] = list(FINDINGS)
     return info
 
