@@ -1257,13 +1257,15 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
     # row counts: the database when it is reachable, otherwise the list endpoints
     # for a fixed pair of agencies (a stable sample keeps the run-over-run trend
     # honest without spending 70 requests on bookkeeping every hour)
-    sample = companies[:2]
+    # the row-count sample follows the two profiles that write the most rows
+    # (mixed volume and finance), so invoices and expenses are visible in it
+    sample = sorted(companies, key=lambda c: (c.sc.get("profile") or "") not in
+                    ("mixed_volume", "finance_heavy"))[:2]
     for c in sample:
         if not c.ready:
             c.connect()              # agency id is only known after connecting
     counts_now = db_row_counts([c.agency for c in sample if c.agency]) or api_row_counts(sample)
-    info_counts_note = ("whole database" if db_row_counts and counts_now and len(companies) > 2
-                        else "sample: " + ", ".join(c.name for c in companies[:2]))
+    info_counts_note = "sample: " + ", ".join(c.name for c in sample)
     with REC.lock:
         del REC.events[n_before:]          # bookkeeping reads are not load
     rows_now = sum(counts_now.values()) if counts_now else None
