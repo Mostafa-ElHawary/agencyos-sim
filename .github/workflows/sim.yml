@@ -130,6 +130,7 @@ jobs:
         run: |
           python runner.py --mode seed --all-scenarios --cap "${{ inputs.cap || 40 }}" \
             --state-dir state --out seed.json
+          cat seed.json
 
       - name: Reset (removes everything tagged SIM)
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'reset'
