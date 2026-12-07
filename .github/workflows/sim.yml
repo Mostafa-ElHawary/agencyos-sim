@@ -173,11 +173,15 @@ jobs:
             --file run.json --file probe.json --file seed.json --file narrative.md \
             --file run-report.md
 
-      # Every run's report is committed, not only the loud ones: the point of the
-      # history is to read latency against data size run over run.
-      - name: Commit report files
+      # Per-run reports ride as workflow artifacts: 24 commits a day would bury
+      # the repo history. Only the 07:10 daily rollup is committed (see the
+      # daily job), which is the record that has to outlive the artifact window.
+      - name: Upload run report
         if: always() && steps.save.outcome == 'success'
-        run: bash scripts/commit_reports.sh "${{ github.run_id }}"
+        uses: actions/upload-artifact@v4
+        with:
+          name: sim-run-${{ github.run_id }}
+          path: reports/
 
   daily:
     if: github.event.schedule == '10 5 * * *' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'report')

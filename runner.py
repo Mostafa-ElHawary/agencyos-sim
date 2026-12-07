@@ -526,8 +526,12 @@ def act_create_project(c: Company, p: dict, bag: dict, rng: random.Random):
     out = c.call(p["email"], "POST", "/api/projects", body, write=True, label="create_project")
     bag["project"] = out["id"]
     bag["client"] = client["id"]
-    # the people who will work on it must be project members before tasks are assigned
-    for email in dict.fromkeys([p["email"]] + list(p.get("with", [])) + list(bag.get("_members") or [])):
+    # the people who will work on it must be project members before tasks are
+    # assigned; the API already made the creator a member, so adding them again
+    # is a 409 that says nothing about the product
+    for email in dict.fromkeys(list(p.get("with", [])) + list(bag.get("_members") or [])):
+        if email == p["email"]:
+            continue
         uid = c.user_id(email)
         if uid:
             c.call(p["email"], "POST", f"/api/projects/{out['id']}/members",
