@@ -945,8 +945,9 @@ def run_story_set(api: Api, companies: list[Company], slot: int, args) -> list:
                 out.append(story_client_thread(c, random.Random(random.random())))
             else:
                 out.append(story_signup(api, c, random.Random(random.random())))
-        except SimError as e:
-            out.append({"against": c.name, "story": name, "blocked": [str(e)], "steps": []})
+        except Exception as e:  # noqa: BLE001
+            out.append({"against": c.name, "story": name,
+                        "blocked": [f"harness error: {type(e).__name__}: {e}"], "steps": []})
     return out
 
 
@@ -1344,7 +1345,7 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
         privacy = str(pol.get("privacyVersion") or privacy)
     except SimError:
         pass
-    invitee
+    box = None
     try:
         box = Mailbox(f"sim-{stamp}-{secrets.token_hex(3)}")
         invitee = box.address
@@ -1607,6 +1608,42 @@ def story_client_thread(c: Company, rng: random.Random) -> dict:
         return out
     base = f"/api/crm/client-portal/access/{cid}"
 
+    # the client's own profile must be the client's, not the agency user's
+    try:
+        prof = c.call(client, "GET", "/api/identity/profile", label="client_profile") or {}
+        owner_prof = c.call(owner, "GET", "/api/identity/profile", label="owner_profile") or {}
+        cname = str(prof.get("fullName") or prof.get("firstName") or "").strip()
+        oname = str(owner_prof.get("fullName") or owner_prof.get("firstName") or "").strip()
+        out["steps"].append({"step": "client profile", "name": cname or "(empty)",
+                             "jobTitle": prof.get("jobTitle") or ""})
+        if cname and oname and cname.lower() == oname.lower():
+            note_finding(f"the seeded client {client} in {c.name} carries the agency owner's profile "
+                         f"name '{cname}'; the client's own profile should not be the owner's")
+            # repair the seeded row so the client is a person of its own, named
+            # after the client account the app itself returns
+            company = ""
+            for row in (c.clients or []):
+                if str(row.get("id")) == str(cid):
+                    company = str(row.get("companyName") or "")
+                    break
+            parts = [w for w in company.split() if w]
+            first = parts[0] if parts else "Client"
+            last = " ".join(parts[1:]) if len(parts) > 1 else "Contact"
+            try:
+                c.call(client, "PUT", "/api/identity/profile/personal",
+                       {"firstName": first, "lastName": last,
+                        "displayName": f"{first} {last}".strip()},
+                       write=True, label="repair_client_profile")
+                fixed = c.call(client, "GET", "/api/identity/profile", label="client_profile_after") or {}
+                out["steps"].append({"step": "client profile repaired",
+                                     "name": fixed.get("fullName") or f"{first} {last}"})
+            except SimError as e:
+                out["blocked"].append(f"repair the client's profile: {e}")
+    except SimError as e:
+        out["steps"].append({"step": "client profile", "detail": str(e)[:160]})
+
+    orig = {k: me.get(k) for k in ("canViewProjects", "canApproveContent", "canViewInvoices",
+                                   "canDownloadFiles", "canViewTasks", "canViewContracts")}
     # 2. the agency turns the relationship on and gives the client what the story needs
     for label, path, payload in (
         ("enable access", base + "/enable", None),
@@ -1719,6 +1756,32 @@ def story_client_thread(c: Company, rng: random.Random) -> dict:
             ("GET", "/api/crm/client-portal/approvals", None, "listing its approvals"),
             ("GET", "/api/crm/client-portal/requests", None, "listing its requests"),
         ])
+
+    # put the seeded client back exactly as found: a harness that leaves a real
+    # client locked out would break the very thing it is testing
+    restored = []
+    try:
+        c.call(owner, "POST", base + "/enable", None, write=True, label="restore_access")
+        restored.append("access enabled")
+    except SimError as e:
+        restored.append(f"enable failed: {str(e)[:120]}")
+    flags = {k: v for k, v in orig.items() if isinstance(v, bool)}
+    if flags:
+        try:
+            c.call(owner, "PUT", base + "/permissions", flags, write=True, label="restore_permissions")
+            restored.append("permissions restored")
+        except SimError as e:
+            restored.append(f"permissions failed: {str(e)[:120]}")
+    try:
+        back = c.call(client, "GET", "/api/crm/client-portal/me", label="portal_me_restored") or {}
+        restored.append(f"status now {back.get('status')}")
+        if str(back.get("status") or "").lower() != "active":
+            note_finding(f"the harness could not restore portal access for the seeded client "
+                         f"{client} in {c.name}; the client is left with status "
+                         f"'{back.get('status')}'")
+    except SimError as e:
+        restored.append(f"re-read failed: {str(e)[:120]}")
+    out["steps"].append({"step": "restore the seeded client", "detail": "; ".join(restored)})
     return out
 
 
@@ -1738,29 +1801,37 @@ def mode_seed(api: Api, companies: list[Company], args) -> dict:
     for c in companies:
         try:
             signups.append(story_signup(api, c, random.Random(hash(c.name) & 0xFFFF)))
-        except SimError as e:
-            signups.append({"against": c.name, "blocked": [f"signup story: {e}"], "steps": []})
+        except Exception as e:  # noqa: BLE001 - a harness bug must not kill the run
+            signups.append({"against": c.name, "story": "signup",
+                            "blocked": [f"harness error in the signup story: {type(e).__name__}: {e}"],
+                            "steps": []})
     info["signup"] = signups
     perm_stories = []
     for c in companies:
         try:
             perm_stories.append(story_permission_revocation(c, random.Random(hash(c.name) & 0xFFFF)))
-        except SimError as e:
-            perm_stories.append({"against": c.name, "blocked": [f"permission story: {e}"], "steps": []})
+        except Exception as e:  # noqa: BLE001
+            perm_stories.append({"against": c.name, "story": "permission grant and revocation",
+                                 "blocked": [f"harness error in the permission story: {type(e).__name__}: {e}"],
+                                 "steps": []})
     info["permissionStory"] = perm_stories
     hr_stories = []
     for c in companies:
         try:
             hr_stories.append(story_hr_window(c, random.Random((hash(c.name) + 1) & 0xFFFF)))
-        except SimError as e:
-            hr_stories.append({"against": c.name, "blocked": [f"hr window story: {e}"], "steps": []})
+        except Exception as e:  # noqa: BLE001
+            hr_stories.append({"against": c.name, "story": "HR visibility for a period",
+                               "blocked": [f"harness error in the HR story: {type(e).__name__}: {e}"],
+                               "steps": []})
     info["hrWindow"] = hr_stories
     client_stories = []
     for c in companies:
         try:
             client_stories.append(story_client_thread(c, random.Random((hash(c.name) + 2) & 0xFFFF)))
-        except SimError as e:
-            client_stories.append({"against": c.name, "blocked": [f"client thread: {e}"], "steps": []})
+        except Exception as e:  # noqa: BLE001
+            client_stories.append({"against": c.name, "story": "client through a project",
+                                   "blocked": [f"harness error in the client story: {type(e).__name__}: {e}"],
+                                   "steps": []})
     info["clientThread"] = client_stories
     info["findings"] = list(FINDINGS)
     return info
