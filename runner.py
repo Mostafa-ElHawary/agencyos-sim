@@ -61,7 +61,6 @@ HOURLY_WEIGHT = {
     17: 0.45, 18: 0.30, 19: 0.18, 20: 0.10, 21: 0.06,
     22: 0.04, 23: 0.03,
 }
-IDLE_WEIGHT = 0.05       # below this the burst is skipped (overnight)
 
 
 def now_cairo() -> datetime:
