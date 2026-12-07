@@ -636,7 +636,7 @@ def act_log_time(c: Company, p: dict, bag: dict, rng: random.Random):
         return None
     body = {
         "entryDate": datetime.now(UTC).isoformat(),
-        "hours": rng.choice([0.5, 1, 1.5, 2, 3]),
+        "hours": rng.choice([0.25, 0.5, 1]),
         "entryType": rng.choice(["Billable", "NonBillable", "InternalWork"]),
         "description": f"{TAG} time on simulated task",
         "taskId": tid,
@@ -902,8 +902,140 @@ def _pick_task(c: Company, p: dict, rng: random.Random, own_only: bool = True):
 # ---------------------------------------------------------------------------
 # episodes: one story, executed in order, by the right persona
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# module mix -- one run touches every module the company works in, not one
+# random story, so a quiet window cannot look like a healthy one
+# ---------------------------------------------------------------------------
+MIX_STEPS = (("pm", "create_project"), ("pm", "create_task"), ("am", "create_content"),
+             ("am", "create_invoice"), ("designer", "log_time"), ("sales", "create_lead"),
+             ("am", "read"))
+MIX_MODE = True
+MODULE_PREFIXES = (("/api/projects", "projects"), ("/api/tasks", "taskmanagement"),
+                   ("/api/content", "content"), ("/api/finance", "finance"),
+                   ("/api/timetracking", "timetracking"), ("/api/crm", "crm"),
+                   ("/api/hr", "hr"), ("/api/tenant", "tenant"),
+                   ("/api/identity", "identity"), ("/api/dashboard", "dashboard"),
+                   ("/api/mentions", "identity"), ("/api/reports", "reports"),
+                   ("/api/public", "public"))
+
+
+def module_of(endpoint: str) -> str:
+    path = (endpoint or "").split(" ", 1)[-1]
+    for prefix, name in MODULE_PREFIXES:
+        if path.startswith(prefix):
+            return name
+    return "other"
+
+
+def module_totals(events: list[dict]) -> dict:
+    out: dict = {}
+    for e in events:
+        slot = out.setdefault(module_of(e.get("endpoint")),
+                              {"requests": 0, "writes": 0, "errors": 0})
+        slot["requests"] += 1
+        if e.get("write"):
+            slot["writes"] += 1
+        if e.get("error"):
+            slot["errors"] += 1
+    return dict(sorted(out.items()))
+
+
+def mixed_episode(c: Company, rng: random.Random) -> list[tuple[str, str]]:
+    """One pass over every module the company works in."""
+    have = {p.get("key") for p in c.personas}
+    fallback = c.personas[0].get("key")
+    return [((k if k in have else fallback), a) for k, a in MIX_STEPS]
+
+
+# ---------------------------------------------------------------------------
+# row counts -- what the database holds, so growth is a number not a feeling
+# ---------------------------------------------------------------------------
+ROW_TABLES = (("projects", 'projects."Projects"'), ("tasks", 'taskmanagement."TaskItems"'),
+              ("content", 'content."ContentItems"'), ("leads", 'crm."Leads"'),
+              ("clients", 'crm."ClientAccounts"'), ("invoices", 'billing."Invoices"'),
+              ("time_entries", '"TimeEntries"'))
+
+
+def agency_ids_by_name(names: list[str]) -> dict[str, str]:
+    names = [n for n in names if n]
+    if not names:
+        return {}
+    cond = " or ".join('"Name" = ' + "'" + n.replace("'", "''") + "'" for n in names)
+    code, out = _psql(f'select "Name", "Id" from tenant."Agencies" where {cond}')
+    found = {}
+    if code == 0:
+        for line in out.splitlines():
+            if "|" in line:
+                name, ident = line.split("|", 1)
+                found[name.strip()] = ident.strip()
+    return found
+
+
+def db_row_counts(agency_ids: list[str]) -> dict:
+    """Exact row counts per module, summed over the seeded agencies."""
+    ids = [a for a in agency_ids if UUID_RE.match(a or "")]
+    if not ids:
+        return {}
+    parts = []
+    for module, table in ROW_TABLES:
+        cond = " or ".join(f"\"AgencyId\" = '{a}'" for a in ids)
+        parts.append(f"select '{module}' as m, count(*) as n from {table} where {cond}")
+    cond = " or ".join(f"mm.\"AgencyId\" = '{a}'" for a in ids)
+    parts.append("select 'people' as m, count(distinct mm.\"UserId\") as n "
+                 f'from tenant."AgencyMemberships" mm where {cond}')
+    code, out = _psql(" union all ".join(parts))
+    counts: dict[str, int] = {}
+    if code == 0:
+        for line in out.splitlines():
+            if "|" in line:
+                module, n = line.split("|", 1)
+                try:
+                    counts[module.strip()] = int(n)
+                except ValueError:
+                    continue
+    return counts
+
+
+def read_counts(state_dir: Path) -> list[dict]:
+    path = state_dir / "row-counts.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return data if isinstance(data, list) else []
+
+
+def write_counts(state_dir: Path, sample: dict) -> None:
+    data = read_counts(state_dir)
+    data.append(sample)
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (state_dir / "row-counts.json").write_text(json.dumps(data[-200:], indent=1),
+                                                   encoding="utf-8")
+    except OSError:
+        pass
+
+
+def growth_since(samples: list[dict], hours: int = 24) -> dict:
+    """Row growth over the window, from the stored samples."""
+    if len(samples) < 2:
+        return {}
+    now = datetime.now(UTC)
+    older = [s for s in samples[:-1]
+             if now - datetime.fromisoformat(s["at"]) >= timedelta(hours=max(1, hours - 1))]
+    ref = older[-1] if older else samples[0]
+    out: dict = {"_since": ref.get("at", "")}
+    for module, n in (samples[-1].get("counts") or {}).items():
+        base = (ref.get("counts") or {}).get(module)
+        if isinstance(base, int):
+            out[module] = n - base
+    return out
+
+
 def build_episode(c: Company, rng: random.Random) -> list[tuple[str, str]]:
     """Return [(persona_key, action), ...] for one company story."""
+    if MIX_MODE:
+        return mixed_episode(c, rng)
     personas = {p["key"]: p for p in c.personas}
     flow = c.sc.get("flow") or ["delivery", "content", "finance"]
     story = rng.choice(flow)
@@ -1046,12 +1178,30 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
     if weight < IDLE_WEIGHT and not args.force:
         info["skipped"] = "overnight idle window"
         return info
-    REC.max_requests = max(20, int(args.max_requests * weight))
+    n_before = len(REC.events)
+    counts_now = db_row_counts([c.agency for c in companies]) or api_row_counts(companies)
+    with REC.lock:
+        del REC.events[n_before:]          # bookkeeping reads are not load
+    rows_now = sum(counts_now.values()) if counts_now else None
+    plan = ramp_plan(Path(args.state_dir), rows_now)
+    ceiling = min(plan["requests"], max(20, args.max_requests))
+    REC.max_requests = max(20, int(ceiling * weight))
+    info.update({"row_counts": counts_now, "ramp": plan, "ramp_ceiling": ceiling})
     workers = max(1, min(args.workers, int(round(args.workers * max(weight, 0.2)))))
     info["workers"] = workers
     info["budget"] = REC.max_requests
     deadline = time.time() + args.duration
     seeds = [(c, random.Random(random.random())) for c in companies]
+    if MIX_MODE:
+        # every run covers every module once per company before the random
+        # stories spend what is left of the budget
+        ran = 0
+        for c, rng in seeds:
+            if not REC.budget_left():
+                break
+            run_episode(c, rng, (args.min_interval, args.min_interval * 2))
+            ran += 1
+        info["mix_episodes"] = ran
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = []
         i = 0
@@ -2637,7 +2787,8 @@ def story_lines(entries: list) -> list[str]:
     return out
 
 
-def build_report(state_dir: Path, hours: int = 24) -> dict:
+def build_report(state_dir: Path, hours: int = 24, counts: dict | None = None,
+                  growth: dict | None = None) -> dict:
     hist = read_history(state_dir)
     now = datetime.now(UTC)
     win_start = now - timedelta(hours=hours)
@@ -2685,6 +2836,32 @@ def build_report(state_dir: Path, hours: int = 24) -> dict:
             alerts.append(f"p95 doubled: {ep} {prev_stats[ep]['p95']}ms -> {cur_stats[ep]['p95']}ms (x{ratio})")
     for k, v in new_errors.items():
         alerts.append(f"new error: {k} (x{v['count']})")
+    # per-module request/write counts: one story per module, every run
+    modules = module_totals(cur)
+    # failures with the endpoint and status that produced them
+    fails: dict = {}
+    for e in cur:
+        if not e.get("error"):
+            continue
+        key = (e.get("endpoint"), e.get("status"))
+        slot = fails.setdefault(key, {"endpoint": key[0], "status": key[1], "count": 0,
+                                      "sample": (e.get("response") or "")[:200]})
+        slot["count"] += 1
+    failures = sorted(fails.values(), key=lambda x: x["count"], reverse=True)[:20]
+    # the two product defects that stay at the top of the report until they clear
+    known_broken = []
+    for what, needle in (("content create", "POST /api/content"),
+                         ("invoice create", "POST /api/finance/invoices")):
+        n = sum(1 for e in cur
+                if (e.get("endpoint") or "").startswith(needle) and e.get("status") == 500)
+        if n:
+            known_broken.append({
+                "what": what,
+                "count": n,
+                "endpoint": needle,
+                "cause": ("HTTP 500 on a DateTime field: the client sends +00:00 and the "
+                          "server rejects the value (docs/known-defects.md)"),
+            })
     return {
         "generated_at": now.isoformat(),
         "window_hours": hours,
@@ -2704,6 +2881,12 @@ def build_report(state_dir: Path, hours: int = 24) -> dict:
         "blocked_steps": sum(1 for e in cur_entries
                              for k in ("signup", "permissionStory", "hrWindow", "clientThread")
                              for st in (e.get(k) or []) for _ in (st.get("blocked") or [])),
+        "modules": modules,
+        "failures": failures,
+        "known_broken": known_broken,
+        "row_counts": counts or {},
+        "growth": growth or {},
+        "mix": [f"{persona}: {action}" for persona, action in MIX_STEPS],
         "coverage": {
             "endpoints": len(cur_stats),
             "stories_run": sum(1 for e in cur_entries
@@ -2719,6 +2902,58 @@ def report_markdown(rep: dict) -> str:
                  f"{rep['requests']} requests ({rep['writes']} writes), "
                  f"error rate {rep['error_rate']*100:.1f}%, cold starts {rep['cold_starts']}")
     lines.append("")
+    if rep.get("known_broken"):
+        lines.append("## Still broken (product side, not the harness)")
+        lines.append("")
+        for b in rep["known_broken"]:
+            lines.append(f"- **{b['what']}** - `{b['endpoint']}` returned HTTP 500 "
+                         f"{b['count']}x in this window. {b['cause']}")
+        lines.append("")
+    lines.append(f"Runs fired: {rep['bursts']} in the last {rep['window_hours']}h.")
+    lines.append("")
+    if rep.get("modules"):
+        lines.append("## Modules exercised (requests / writes / errors)")
+        lines.append("")
+        lines.append("| module | requests | writes | errors |")
+        lines.append("|---|---|---|---|")
+        for mod, m in rep["modules"].items():
+            lines.append(f"| {mod} | {m['requests']} | {m['writes']} | {m['errors']} |")
+        lines.append("")
+        lines.append("Story mix per run: " + ", ".join(rep.get("mix") or []) + ".")
+        lines.append("")
+    if rep.get("row_counts"):
+        lines.append("## Rows in the test database")
+        lines.append("")
+        lines.append("| table | rows now | change over window |")
+        lines.append("|---|---|---|")
+        g = rep.get("growth") or {}
+        for mod, n in rep["row_counts"].items():
+            d = g.get(mod)
+            if isinstance(d, int):
+                lines.append(f"| {mod} | {n} | {'+' if d >= 0 else ''}{d} |")
+            else:
+                lines.append(f"| {mod} | {n} | - |")
+        lines.append("")
+        if g.get("_since"):
+            lines.append(f"Change measured against the sample at {g['_since'][:16]}Z. "
+                         "Cleanup is manual, so this is the growth the test database is carrying.")
+        else:
+            lines.append("First sample: growth shows from the next daily report.")
+        lines.append("")
+    else:
+        lines.append("## Rows in the test database")
+        lines.append("")
+        lines.append("Row counts unavailable in this environment (no database credentials).")
+        lines.append("")
+    if rep.get("failures"):
+        lines.append("## Failures by endpoint and status")
+        lines.append("")
+        lines.append("| endpoint | status | count | sample body |")
+        lines.append("|---|---|---|---|")
+        for f in rep["failures"]:
+            sample = (f["sample"] or "").replace("|", "/").replace(chr(10), " ")[:160]
+            lines.append(f"| `{f['endpoint']}` | {f['status']} | {f['count']} | {sample} |")
+        lines.append("")
     if rep["alerts"]:
         lines.append("## Alerts")
         lines += [f"- {a}" for a in rep["alerts"]]
@@ -2758,6 +2993,330 @@ def report_markdown(rep: dict) -> str:
                  f"{rep.get('blocked_steps', 0)} steps ended blocked and are listed above as blocked, "
                  "not as passing. Modules with no story yet are not exercised by this window.")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# per-run report -- one file per run, written next to the run JSON, appended to
+# Notion when a token is configured, and pushed to Slack only when it fails
+# ---------------------------------------------------------------------------
+COUNT_ENDPOINTS = (("projects", "/api/projects"), ("tasks", "/api/tasks"),
+                   ("content", "/api/content"), ("leads", "/api/crm/leads"),
+                   ("clients", "/api/crm/clients"), ("invoices", "/api/finance/invoices"),
+                   ("time_entries", "/api/timetracking/entries"))
+
+
+def api_row_counts(companies: list) -> dict:
+    """Row counts from the list endpoints, for environments without DB access."""
+    counts: dict = {}
+    for c in companies:
+        owner = c.personas[0]["email"]
+        for module, path in COUNT_ENDPOINTS:
+            try:
+                out = c.call(owner, "GET", f"{path}?page=1&pageSize=1", label="row_count")
+            except SimError:
+                continue
+            n = None
+            if isinstance(out, dict):
+                for key in ("totalCount", "total", "count"):
+                    if isinstance(out.get(key), int):
+                        n = out[key]
+                        break
+                if n is None and isinstance(out.get("items"), list):
+                    n = len(out["items"])
+            if n is not None:
+                counts[module] = counts.get(module, 0) + n
+    return counts
+
+
+def run_id_of(info: dict) -> str:
+    return (os.environ.get("GITHUB_RUN_ID")
+            or (info.get("started_at") or "").replace(":", "").replace("-", "")[:15]
+            or "local")
+
+
+KNOWN_BROKEN = ("POST /api/content", "POST /api/finance/invoices")
+KNOWN_NOISE = ("POST /api/projects/{id}/members",)
+AVAIL_STATUSES = {0, 429, 502, 503, 504}
+RAMP_BASE_REQUESTS = 120
+RAMP_MIN_REQUESTS = 40
+RAMP_MAX_REQUESTS = 600
+RAMP_AVAIL_LIMIT = 0.05
+RAMP_ANY_LIMIT = 0.30
+ALERT_RATE = 0.25
+HOST_NOTE = (
+    "Host: MonsterASP.NET Free plan, shared Windows app pool. Limits that look like product "
+    "failures: 256 MB private-bytes memory per website, and going over it recycles the app pool "
+    "(slow first request, dropped sessions, occasional 503); idle timeout 3 hours, after which "
+    "the site is stopped and the next request pays a cold start; AlwaysRunning is not available "
+    "on Free; CPU is shared with other sites on the pool. Sources: "
+    "https://help.monsterasp.net/websites/configuration/memory-limit and "
+    "https://help.monsterasp.net/websites/configuration/always-running . Read a 502/503/504 "
+    "burst, a cold start, or a p95 jump across every endpoint at once as a host event first."
+)
+
+
+def is_known_broken(e: dict) -> bool:
+    return any((e.get("endpoint") or "").startswith(k) for k in KNOWN_BROKEN)
+
+
+def is_known_noise(e: dict) -> bool:
+    return any((e.get("endpoint") or "").startswith(k) for k in KNOWN_NOISE)
+
+
+def failure_note(endpoint: str, status, code, sample: str = "") -> str:
+    if any((endpoint or "").startswith(k) for k in KNOWN_BROKEN):
+        return "known product defect (DateTime)"
+    if any((endpoint or "").startswith(k) for k in KNOWN_NOISE) and status == 409:
+        return "expected: already a member"
+    if (endpoint or "").startswith("POST /api/timetracking/entries") and status == 400 \
+            and "cannot exceed 24" in (sample or ""):
+        return "expected: 24h/day cap, repeated runs on one day"
+    return ""
+
+
+def overall_lat(events: list[dict]) -> tuple[int, int]:
+    lat = [e["ms"] for e in events if e.get("ms") and not e.get("cold") and e.get("status")]
+    return int(pct(lat, 0.5)), int(pct(lat, 0.95))
+
+
+def status_mix(events: list[dict]) -> dict:
+    mix: dict = {}
+    for e in events:
+        key = str(e.get("status") or "network")
+        mix[key] = mix.get(key, 0) + 1
+    return dict(sorted(mix.items(), key=lambda kv: -kv[1]))
+
+
+def previous_run(state_dir: Path) -> dict | None:
+    live = [h for h in read_history(state_dir) if h.get("mode") == "live" and h.get("events")]
+    return live[-1] if live else None
+
+
+def ramp_plan(state_dir: Path, rows_now: int | None) -> dict:
+    """Load grows with the data and backs off when the app looks unavailable."""
+    live = [h for h in read_history(state_dir) if h.get("mode") == "live" and h.get("events")]
+    base_rows = None
+    for h in live:
+        c = h.get("row_counts") or {}
+        if c:
+            base_rows = sum(c.values())
+            break
+    plan = {"base_requests": RAMP_BASE_REQUESTS, "requests": RAMP_BASE_REQUESTS,
+            "rows_now": rows_now, "baseline_rows": base_rows, "factor": 1.0,
+            "backoff": 1.0, "capped": ""}
+    if rows_now and base_rows:
+        plan["factor"] = round(rows_now / base_rows, 3)
+        plan["requests"] = int(round(RAMP_BASE_REQUESTS * plan["factor"]))
+    if plan["requests"] > RAMP_MAX_REQUESTS:
+        plan["requests"] = RAMP_MAX_REQUESTS
+        plan["capped"] = f"capped at {RAMP_MAX_REQUESTS}"
+    plan["requests"] = max(RAMP_BASE_REQUESTS, plan["requests"])
+    halves = 0
+    for h in live[-2:]:
+        ev = h.get("events") or []
+        if not ev:
+            continue
+        avail = sum(1 for e in ev if e.get("status") in AVAIL_STATUSES)
+        any_err = sum(1 for e in ev if e.get("error"))
+        if avail / len(ev) >= RAMP_AVAIL_LIMIT or any_err / len(ev) >= RAMP_ANY_LIMIT:
+            halves += 1
+    if halves:
+        plan["backoff"] = round(0.5 ** halves, 3)
+        plan["requests"] = max(RAMP_MIN_REQUESTS, int(plan["requests"] * plan["backoff"]))
+    plan["rule"] = (
+        f"{RAMP_BASE_REQUESTS} requests per run at the baseline row count "
+        f"({base_rows if base_rows else 'n/a'} rows), scaled linearly with the row count "
+        f"(x{plan['factor']:.2f} now = {plan['requests']} requests), capped at {RAMP_MAX_REQUESTS}; "
+        f"halved for each of the last two runs that hit >= {RAMP_AVAIL_LIMIT*100:.0f}% "
+        f"429/502/503/504/network or >= {RAMP_ANY_LIMIT*100:.0f}% errors "
+        f"(backoff x{plan['backoff']:.2f}, floor {RAMP_MIN_REQUESTS}).")
+    return plan
+
+
+def run_report_markdown(info: dict, counts: dict | None = None,
+                        prev: dict | None = None, plan: dict | None = None) -> str:
+    events = info.get("events") or []
+    modules = module_totals(events)
+    lat = stats_for(events)
+    prev_events = (prev or {}).get("events") or []
+    prev_lat = stats_for(prev_events)
+    p50, p95 = overall_lat(events)
+    pp50, pp95 = overall_lat(prev_events) if prev_events else (0, 0)
+    errs = sum(1 for e in events if e.get("error"))
+    rate = errs / len(events) if events else 0.0
+    prev_rate = (sum(1 for e in prev_events if e.get("error")) / len(prev_events)) if prev_events else None
+    started = (info.get("started_at") or "")[:19].replace("T", " ")
+    lines = [f"# SIM run {run_id_of(info)}", "",
+             f"- started: {started}Z",
+             f"- finished: {(info.get('finished_at') or '')[:19].replace('T', ' ')}Z",
+             f"- mode: {info.get('mode')} - companies: {', '.join(info.get('scenarios') or [])}",
+             f"- requests: {len(events)} ({sum(1 for e in events if e.get('write'))} writes), "
+             f"errors: {errs} ({rate*100:.1f}%)",
+             f"- episodes: {info.get('mix_episodes', 0)} mixed + {info.get('episodes', 0)} random, "
+             f"request budget {info.get('budget', '-')} at load weight {info.get('weight', '-')}",
+             f"- latency across the run: p50 {p50}ms, p95 {p95}ms"
+             + (f" (previous run p50 {pp50}ms, p95 {pp95}ms)" if prev_events else " (first run)")]
+    if info.get("fatal"):
+        lines.append(f"- **run failed**: {info['fatal']}")
+    if info.get("skipped"):
+        lines.append(f"- skipped: {info['skipped']}")
+    if info.get("alert"):
+        lines.append(f"- **alert**: {info['alert']['reason']}")
+    lines.append("")
+    if plan:
+        lines.append("## Ramp rule")
+        lines.append("")
+        lines.append(plan["rule"])
+        lines.append("")
+    lines.append("## Modules exercised")
+    lines.append("")
+    lines.append("| module | requests | writes | errors |")
+    lines.append("|---|---|---|---|")
+    for mod, m in modules.items():
+        lines.append(f"| {mod} | {m['requests']} | {m['writes']} | {m['errors']} |")
+    lines.append("")
+    lines.append("## Response time per endpoint (cold starts excluded)")
+    lines.append("")
+    lines.append("| endpoint | n | p50 | p95 | p99 | p95 vs previous run |")
+    lines.append("|---|---|---|---|---|---|")
+    for ep, s in sorted(lat.items(), key=lambda kv: -kv[1]["p95"])[:18]:
+        p = prev_lat.get(ep)
+        delta = f"x{s['p95'] / p['p95']:.2f}" if p and p["p95"] else "-"
+        lines.append(f"| `{ep}` | {s['n']} | {s['p50']} | {s['p95']} | {s['p99']} | {delta} |")
+    lines.append("")
+    lines.append("## Status mix")
+    lines.append("")
+    lines.append(" | ".join(f"{k}: {v}" for k, v in status_mix(events).items()) or "no requests")
+    lines.append("")
+    lines.append("## Failures")
+    lines.append("")
+    fails: dict = {}
+    for e in events:
+        if not e.get("error"):
+            continue
+        key = (e.get("endpoint"), e.get("status"), e.get("error_code"))
+        slot = fails.setdefault(key, {"count": 0, "sample": (e.get("response") or "")[:160]})
+        slot["count"] += 1
+    if fails:
+        lines.append("| endpoint | status | code | count | note | sample |")
+        lines.append("|---|---|---|---|---|---|")
+        for (ep, status, code), v in sorted(fails.items(), key=lambda kv: -kv[1]["count"]):
+            sample = (v["sample"] or "").replace("|", "/").replace(chr(10), " ")
+            lines.append(f"| `{ep}` | {status} | {code or ''} | {v['count']} | "
+                         f"{failure_note(ep, status, code, sample)} | {sample} |")
+    else:
+        lines.append("No failed requests in this run.")
+    lines.append("")
+    lines.append("## Rows in the test database (at run start)")
+    lines.append("")
+    if counts:
+        prev_counts = (prev or {}).get("row_counts") or {}
+        lines.append("| table | rows | change since previous run |")
+        lines.append("|---|---|---|")
+        for mod, n in counts.items():
+            base = prev_counts.get(mod)
+            change = f"{n - base:+d}" if isinstance(base, int) else "-"
+            lines.append(f"| {mod} | {n} | {change} |")
+        lines.append("")
+        lines.append(f"Total: {sum(counts.values())} rows. Retention is off on purpose: the data "
+                     "is meant to accumulate so latency can be read against size.")
+    else:
+        lines.append("Row counts unavailable for this run (no database credentials and the "
+                     "list endpoints returned no total).")
+    lines.append("")
+    lines.append("## Host limits")
+    lines.append("")
+    lines.append(HOST_NOTE)
+    lines.append("")
+    return "\n".join(lines)
+
+
+def run_alert(state_dir: Path, info: dict) -> dict | None:
+    """Narrow on purpose: a run that broke, the host throttling us, an endpoint that
+    used to pass now failing, or a broad collapse. The two known DateTime 500s and
+    the duplicate-member 409 never fire it; they go in the report and the daily rollup."""
+    if info.get("fatal"):
+        return {"level": "error", "reason": f"run failed: {str(info['fatal'])[:200]}"}
+    if info.get("skipped"):
+        return None
+    events = info.get("events") or []
+    if not events:
+        return {"level": "error", "reason": "run recorded no requests at all"}
+    avail = [e for e in events if e.get("status") in AVAIL_STATUSES]
+    if avail:
+        codes: dict = {}
+        for e in avail:
+            k = str(e.get("status") or "network")
+            codes[k] = codes.get(k, 0) + 1
+        return {"level": "error",
+                "reason": "host availability failures: "
+                          + ", ".join(f"{k} x{v}" for k, v in codes.items())}
+    passed_before: set = set()
+    failed_before: set = set()
+    for h in read_history(state_dir):
+        if h.get("mode") != "live":
+            continue
+        for e in h.get("events") or []:
+            ep = e.get("endpoint")
+            if not ep or is_known_broken(e) or is_known_noise(e):
+                continue
+            (failed_before if e.get("error") else passed_before).add(ep)
+    new_fail: dict = {}
+    for e in events:
+        ep = e.get("endpoint")
+        if not e.get("error") or not ep or is_known_broken(e) or is_known_noise(e):
+            continue
+        if ep in passed_before and ep not in failed_before:
+            new_fail[ep] = new_fail.get(ep, 0) + 1
+    if new_fail:
+        return {"level": "warn",
+                "reason": "endpoint failing that used to pass: "
+                          + ", ".join(f"{k} x{v}" for k, v in new_fail.items())}
+    errs = sum(1 for e in events if e.get("error"))
+    if events and errs / len(events) >= ALERT_RATE:
+        return {"level": "warn",
+                "reason": f"{errs} of {len(events)} requests failed ({errs / len(events) * 100:.0f}%)"}
+    return None
+
+
+def notify_slack(text: str) -> str:
+    hook = os.environ.get("SLACK_WEBHOOK_URL")
+    if not hook:
+        return "no webhook"
+    req = urllib.request.Request(hook, data=json.dumps({"text": text}).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return f"HTTP {r.status}"
+    except Exception as e:  # noqa: BLE001
+        return type(e).__name__
+
+
+def notion_append(title: str, md: str) -> dict:
+    """Append one run to the shared Notion page, when a token is configured."""
+    token = os.environ.get("NOTION_TOKEN")
+    page = os.environ.get("NOTION_PAGE_ID")
+    if not (token and page):
+        return {"skipped": "NOTION_TOKEN or NOTION_PAGE_ID not set"}
+    blocks = [{"object": "block", "type": "heading_3",
+               "heading_3": {"rich_text": [{"type": "text", "text": {"content": title[:200]}}]}}]
+    body = md[:36000]
+    for i in range(0, len(body), 1800):
+        blocks.append({"object": "block", "type": "paragraph",
+                       "paragraph": {"rich_text": [{"type": "text",
+                                                    "text": {"content": body[i:i + 1800]}}]}})
+    req = urllib.request.Request(
+        f"https://api.notion.com/v1/blocks/{page}/children",
+        data=json.dumps({"children": blocks[:95]}).encode(),
+        headers={"Authorization": f"Bearer {token}", "Notion-Version": "2022-06-28",
+                 "Content-Type": "application/json"}, method="PATCH")
+    try:
+        with urllib.request.urlopen(req, timeout=45) as r:
+            return {"status": r.status}
+    except urllib.error.HTTPError as e:
+        return {"status": e.code, "error": e.read().decode("utf-8", "replace")[:200]}
+    except Exception as e:  # noqa: BLE001
+        return {"error": type(e).__name__}
 
 
 def deliver(subject: str, body_md: str) -> dict:
@@ -2801,7 +3360,21 @@ def deliver(subject: str, body_md: str) -> dict:
 
 
 def mode_report(state_dir: Path, args) -> dict:
-    rep = build_report(state_dir, args.hours)
+    # row counts come from the database when credentials are present, so the
+    # report says how much data the runs are leaving behind
+    names: list[str] = []
+    try:
+        files = args.scenario or sorted(str(p) for p in Path("scenarios").glob("*.json"))
+        names = [sc.get("company", "") for sc in load_scenarios(files)]
+    except (OSError, ValueError):
+        names = []
+    ids = agency_ids_by_name(names)
+    counts = db_row_counts(list(ids.values()))
+    growth: dict = {}
+    if counts:
+        write_counts(state_dir, {"at": datetime.now(UTC).isoformat(), "counts": counts})
+        growth = growth_since(read_counts(state_dir))
+    rep = build_report(state_dir, args.hours, counts=counts, growth=growth)
     md = report_markdown(rep)
     rep["delivery"] = deliver(f"AgencyOS SIM daily report - {rep['error_rate']*100:.1f}% errors", md)
     if args.print_markdown:
@@ -2834,12 +3407,18 @@ def main(argv: list[str]) -> int:
                     help="seed mode: run only the signup story")
     ap.add_argument("--only-cycle", action="store_true",
                     help="seed mode: run only the permission grant/act/revoke cycle")
+    ap.add_argument("--no-notify", action="store_true",
+                    help="live mode: do not push a failed run to Slack")
+    ap.add_argument("--no-mix", action="store_true",
+                    help="live mode: one random story instead of every module")
     ap.add_argument("--no-stories", action="store_true",
                     help="live mode: skip the rotated story for this run")
     ap.add_argument("--print-markdown", action="store_true")
     ap.add_argument("--out", default="", help="write the run JSON here")
     args = ap.parse_args(argv)
 
+    global MIX_MODE
+    MIX_MODE = not args.no_mix
     args.workers = max(1, min(50, args.workers))
     state_dir = Path(args.state_dir)
 
@@ -2898,6 +3477,31 @@ def main(argv: list[str]) -> int:
             encoding="utf-8")
     except OSError:
         pass
+    if args.mode == "live":
+        # one report per run: written next to the run JSON, appended to Notion,
+        # and pushed to Slack only when the run itself went wrong
+        prev = previous_run(state_dir)
+        info["run_report"] = run_report_markdown(info, info.get("row_counts"), prev,
+                                                 info.get("ramp"))
+        try:
+            Path("run-report.md").write_text(info["run_report"], encoding="utf-8")
+        except OSError:
+            pass
+        info["alert"] = run_alert(state_dir, info)
+        info["run_report"] = run_report_markdown(info, info.get("row_counts"), prev,
+                                                 info.get("ramp"))
+        try:
+            Path("run-report.md").write_text(info["run_report"], encoding="utf-8")
+        except OSError:
+            pass
+        info["notion"] = notion_append(f"SIM run {run_id_of(info)}", info["run_report"])
+        if info["alert"] and not args.no_notify:
+            lines = [f"*AgencyOS SIM run {run_id_of(info)} - {info['alert']['reason']}*"]
+            for e in info["events"]:
+                if e.get("error"):
+                    lines.append(f"`{e.get('endpoint')}` {e.get('status')} {e.get('error_code') or ''}"
+                                 f" {(e.get('response') or '')[:120]}")
+            info["slack"] = notify_slack("\n".join(lines[:12]))
     info["finished_at"] = datetime.now(UTC).isoformat()
 
     if args.mode in ("live", "probe", "seed"):

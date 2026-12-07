@@ -165,7 +165,9 @@ there is no database and no third service to keep alive.
 | `BREVO_API_KEY` | for the daily mail | Brevo transactional API key |
 | `REPORTS_EMAIL` | no | where the report goes (default: the owner's Gmail) |
 | `REPORTS_SENDER` | with Brevo | a verified sender address in Brevo |
-| `SLACK_WEBHOOK_URL` | no | Slack incoming webhook for the same report |
+| `SLACK_WEBHOOK_URL` | for failure alerts | Slack incoming webhook: used only when a run fails |
+| `NOTION_TOKEN` | for the per-run write | Notion internal integration token with access to the report page |
+| `NOTION_PAGE_ID` | for the per-run write | the Notion page each run's report is appended to |
 | `SIM_BASE_URL` | no | defaults to the test site |
 
 Nothing secret is in the code or in the scenario files. Persona emails are the
@@ -175,13 +177,62 @@ fictional `.test` addresses from the accounts sheet; the password is not.
 
 `.github/workflows/sim.yml`
 
-- `10 5 * * *` - the daily report only (05:10 UTC, 07:10 Cairo)
-- everything else is manual: dispatch the workflow with `mode=live` for a soak,
-  or `mode=probe`, `mode=seed`, `mode=reset`
+- `0 * * * *` - the soak, hourly, on its own
+- `10 5 * * *` - the daily rollup (05:10 UTC, 07:10 Cairo)
+- dispatch still works for `mode=probe`, `mode=seed`, `mode=reset`, `mode=report`
 
-There is no repeating burst cron. A soak runs for as long as the dispatch asks
-(`soak_minutes`, 60 by default) and then stops, so the test site only carries
-company activity while a run is in flight.
+A cron only fires from the default branch, so the hourly soak runs from
+whatever `main` holds, not from a feature branch.
+
+Each scheduled run: connects the two companies, runs one mixed episode per
+company (project, task, content, invoice, time entry, lead, one read - so every
+module is exercised every run, not one random story), then spends the rest of
+the budget on the rotated stories. It writes `run-report.md`, appends it to the
+Notion report page, and messages Slack only if the run went wrong.
+
+### The request budget ramps with the data
+
+Retention is off on purpose: the test database is meant to fill up so latency
+can be read against size. The load per run grows with it.
+
+- 120 requests per run at the baseline row count (the first run that recorded
+  row counts: 1,328 rows across projects, tasks, content, leads, clients,
+  invoices, time entries and people)
+- scaled linearly with the row count, capped at 600 requests per run
+- halved for each of the last two runs that hit >= 5% 429/502/503/504/network
+  failures or >= 30% errors overall, with a floor of 40 requests
+- the day curve (`HOURLY_WEIGHT`) still scales whatever the ramp allows
+
+The rule that was actually applied is printed at the top of every run report,
+so the number is never a mystery.
+
+### When Slack fires
+
+Narrow on purpose, so an hourly cadence does not become noise:
+
+- the run failed (exception, or it recorded no requests at all)
+- host availability failures: any 429, 502, 503, 504 or network error
+- an endpoint that used to pass is now failing
+- more than 25% of the run's requests failed
+
+It does **not** fire for the two known DateTime 500s (`POST /api/content`,
+`POST /api/finance/invoices`), for the expected 409 on adding an existing
+project member, or for the 24h/day time-entry cap. Those are reported in the
+run's Notion entry and once a day in the rollup until they clear.
+
+### Host limits vs product failures
+
+The test site is on the MonsterASP.NET **Free** plan, a shared Windows app pool:
+256 MB private-bytes memory per website (going over it recycles the app pool:
+slow first request, dropped sessions, occasional 503), a 3-hour idle timeout
+(after which the next request pays a cold start), no AlwaysRunning, and CPU
+shared with other sites. Sources:
+<https://help.monsterasp.net/websites/configuration/memory-limit>,
+<https://help.monsterasp.net/websites/configuration/always-running>.
+
+Read a 502/503/504 burst, a cold start, or a p95 jump across every endpoint at
+once as a host event before calling it a regression. Cold starts are excluded
+from the latency stats; the host note is repeated in every run report.
 
 GitHub can delay scheduled runs under load; the runner records the real start
 time of every run, not the scheduled one.
@@ -192,13 +243,14 @@ time of every run, not the scheduled one.
 runner.py                       one runner: all modes
 scenarios/nile-and-co.json      company 1 personas and flow
 scenarios/cairo-canvas.json     company 2 personas and flow
-.github/workflows/sim.yml       15-minute burst + daily report
+.github/workflows/sim.yml       hourly soak + daily rollup
 ```
 
 ## Report history
 
-Every daily report, and every burst run that raises an alert, is written into
-the repository so the history outlives the Actions cache:
+Every run writes its own report, and the daily rollup adds the day-over-day
+view. Both are committed to the repository so the history outlives the Actions
+cache:
 
 ```
 reports/<YYYY-MM-DD>/<run-id>/
@@ -206,11 +258,12 @@ reports/<YYYY-MM-DD>/<run-id>/
   report.json      the raw report object the markdown was built from
   alert.md         alert snapshot, written whenever the stored history has alerts
   alert.json       the raw report behind alert.md
+  run-report.md    the per-run report: modules, latency, status mix, failures, rows
   run.json         what the live burst did in that run
   probe.json       what the read probe did in that run
   meta.json        run id, run number, event, mode, commit sha, file list, alerts
 ```
 
 `scripts/publish_report.py` collects the files, and `scripts/commit_reports.sh`
-commits them as `sim-bot`. Quiet bursts without alerts stay in the cache only,
-so the repository gets one commit per day plus one per alert run.
+commits them as `sim-bot`. Every run gets its own commit, so the repository
+grows by one commit per hourly soak plus the daily rollup.
