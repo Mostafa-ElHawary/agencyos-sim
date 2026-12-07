@@ -1,12 +1,16 @@
 name: sim
 
 # Two jobs:
-#   burst  - a live soak against the test site, plus a timed read probe
-#   daily  - 05:10 UTC (07:10 Cairo): the daily report
+#   burst  - a live soak against the test site (hourly), plus a timed
+#            read probe when dispatched
+#   daily  - 05:10 UTC (07:10 Cairo): the daily rollup
 #
-# Triggered by workflow_dispatch. A plain dispatch with no inputs runs the
-# default soak: mode=live, soak_minutes=60, profile=workday, workers=10.
-# One dispatch = one long soak, so nothing needs to fire every 15 minutes.
+# The soak runs on its own every hour from the default branch, and can
+# still be dispatched with any mode. Each run writes its own report
+# (reports/<date>/<run-id>/run-report.md), appends it to the Notion page when
+# NOTION_TOKEN and NOTION_PAGE_ID are set, and messages Slack only when the run
+# itself went wrong. The request budget is not fixed: runner.py ramps it with the
+# row count in the test database and backs off when the app looks unavailable.
 #
 # The daily weight curve lives in runner.py (HOURLY_WEIGHT, Africa/Cairo): peak
 # 08:00-11:00, moderate afternoon, near zero overnight. A workday soak outside
@@ -23,7 +27,8 @@ name: sim
 
 on:
   schedule:
-    - cron: "10 5 * * *"
+    - cron: "0 * * * *"        # the soak, hourly
+    - cron: "10 5 * * *"       # the daily rollup, 07:10 Cairo
   workflow_dispatch:
     inputs:
       mode:
@@ -62,6 +67,11 @@ env:
   REPORTS_EMAIL: ${{ secrets.REPORTS_EMAIL || 'alhwarymostafa@gmail.com' }}
   REPORTS_SENDER: ${{ secrets.REPORTS_SENDER }}
   SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+  # per-run Notion write: an internal integration token whose page access
+  # includes the report page. Missing secrets = the write is skipped and the
+  # run JSON says so; the repo copy still lands.
+  NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+  NOTION_PAGE_ID: ${{ secrets.NOTION_PAGE_ID }}
 
 jobs:
   burst:
@@ -119,6 +129,18 @@ jobs:
             $EXTRA \
             --state-dir state --out run.json
 
+      - name: Scheduled soak (hourly)
+        if: github.event_name == 'schedule' && github.event.schedule == '0 * * * *'
+        run: |
+          set -euo pipefail
+          # runner.py ramps the real budget from the row count: 120 requests at
+          # the baseline, up to 600, halved when the app looks unavailable.
+          python runner.py --mode live --all-scenarios \
+            --workers 6 --duration 240 --max-requests 600 \
+            --state-dir state --out run.json
+          cat run-report.md >> "$GITHUB_STEP_SUMMARY" || true
+          cat run-report.md
+
       - name: Timed read probe
         if: inputs.mode == 'probe'
         run: |
@@ -148,12 +170,18 @@ jobs:
             --out-dir "reports/$(date -u +%F)/${{ github.run_id }}" \
             --state-dir state \
             --mode "${{ inputs.mode || 'scheduled' }}" \
-            --file run.json --file probe.json --file seed.json --file narrative.md
+            --file run.json --file probe.json --file seed.json --file narrative.md \
+            --file run-report.md
 
-      # Quiet bursts stay in the cache; only alert runs get a permanent commit.
-      - name: Commit report files
-        if: always() && steps.save.outputs.alerts != '' && steps.save.outputs.alerts != '0'
-        run: bash scripts/commit_reports.sh "${{ github.run_id }}"
+      # Per-run reports ride as workflow artifacts: 24 commits a day would bury
+      # the repo history. Only the 07:10 daily rollup is committed (see the
+      # daily job), which is the record that has to outlive the artifact window.
+      - name: Upload run report
+        if: always() && steps.save.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sim-run-${{ github.run_id }}
+          path: reports/
 
   daily:
     if: github.event.schedule == '10 5 * * *' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'report')

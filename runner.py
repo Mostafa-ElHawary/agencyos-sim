@@ -29,6 +29,7 @@ import random
 import secrets
 import re
 import statistics
+import subprocess
 import sys
 import threading
 import time
@@ -140,6 +141,10 @@ def narrate(ev: dict) -> str:
     is_content = "/api/content" in ep
     is_task = "/api/tasks" in ep
     is_invoice = "/api/finance/invoices" in ep
+    if label == "permission_gap":
+        return f"note: {ev.get('detail') or ''}"
+    if label == "create_agency":
+        return f"{who} created the agency {obj or ''}".strip()
     if label.startswith("login:"):
         return f"{who} signed in"
     if label in ("context",):
@@ -246,6 +251,14 @@ def note_finding(text: str) -> None:
     with REC.lock:
         if text not in FINDINGS:
             FINDINGS.append(text)
+
+
+def note_permission_gap(text: str) -> None:
+    """A permission gap belongs in the narrative where it happened, not only in the
+    findings list: a step that had to be re-routed must not look like the app refused it."""
+    note_finding(text)
+    REC.add(endpoint="runner permission", status=0, ms=0, error=None, error_code="",
+            write=False, cold=False, label="permission_gap", detail=text)
 
 
 # ---------------------------------------------------------------------------
@@ -411,12 +424,29 @@ class Company:
                                 name=self.name_of(email), detail=detail)
 
     def refresh_members(self) -> None:
+        """Every person in the workspace, not just the first page.
+
+        The endpoint caps a page at 100 rows whatever pageSize asks for and answers
+        with totalCount, so a single call leaves everyone past row 100 without a
+        user id (which silently blocked stories that need a specific persona).
+        """
         owner = self.personas[0]["email"]
-        try:
-            tm = self.call(owner, "GET",
-                           f"/api/tenant/agencies/{self.agency}/team-members?page=1&pageSize=200",
-                           label="team_members") or {}
-            for m in (tm.get("members") or []):
+        page, seen, total = 1, 0, None
+        while page <= 40:
+            try:
+                tm = self.call(owner, "GET",
+                               f"/api/tenant/agencies/{self.agency}/team-members"
+                               f"?page={page}&pageSize=200",
+                               label="team_members") or {}
+            except SimError:
+                break
+            rows = tm.get("members") or []
+            if total is None:
+                try:
+                    total = int(tm.get("totalCount"))
+                except (TypeError, ValueError):
+                    total = None
+            for m in rows:
                 email = (m.get("email") or "").lower()
                 if not email:
                     continue
@@ -425,8 +455,12 @@ class Company:
                     self.member_names[email] = m["fullName"]
                 if m.get("roleName"):
                     self.member_roles[email] = m["roleName"]
-        except SimError:
-            pass
+            seen += len(rows)
+            if not rows or (total is not None and seen >= total) or len(rows) < 100:
+                break
+            page += 1
+        if total is not None and seen < total:
+            note_finding(f"{self.name}: read {seen} of {total} team members in {page} page(s)")
         rows = self.call(owner, "GET", "/api/mentions/members", label="members") or []
         for r in rows:
             self.members.setdefault(r.get("userName", ""), r.get("userId", ""))
@@ -492,8 +526,12 @@ def act_create_project(c: Company, p: dict, bag: dict, rng: random.Random):
     out = c.call(p["email"], "POST", "/api/projects", body, write=True, label="create_project")
     bag["project"] = out["id"]
     bag["client"] = client["id"]
-    # the people who will work on it must be project members before tasks are assigned
-    for email in dict.fromkeys([p["email"]] + list(p.get("with", [])) + list(bag.get("_members") or [])):
+    # the people who will work on it must be project members before tasks are
+    # assigned; the API already made the creator a member, so adding them again
+    # is a 409 that says nothing about the product
+    for email in dict.fromkeys(list(p.get("with", [])) + list(bag.get("_members") or [])):
+        if email == p["email"]:
+            continue
         uid = c.user_id(email)
         if uid:
             c.call(p["email"], "POST", f"/api/projects/{out['id']}/members",
@@ -602,7 +640,7 @@ def act_log_time(c: Company, p: dict, bag: dict, rng: random.Random):
         return None
     body = {
         "entryDate": datetime.now(UTC).isoformat(),
-        "hours": rng.choice([0.5, 1, 1.5, 2, 3]),
+        "hours": rng.choice([0.25, 0.5, 1]),
         "entryType": rng.choice(["Billable", "NonBillable", "InternalWork"]),
         "description": f"{TAG} time on simulated task",
         "taskId": tid,
@@ -794,6 +832,8 @@ def act_read(c: Company, p: dict, bag: dict, rng: random.Random):
                and "Owner" in (p.get("role") or "")
                or c.can(p["email"], READ_PERMS.get(n, ()))]
     if not allowed:
+        note_permission_gap(f"{p.get('key') or p['email']} holds no read permission here, "
+                            f"so no screen was opened as them")
         return None
     name = p.get("read") if p.get("read") in allowed else rng.choice(allowed)
     method, path = READS[name]
@@ -866,8 +906,140 @@ def _pick_task(c: Company, p: dict, rng: random.Random, own_only: bool = True):
 # ---------------------------------------------------------------------------
 # episodes: one story, executed in order, by the right persona
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# module mix -- one run touches every module the company works in, not one
+# random story, so a quiet window cannot look like a healthy one
+# ---------------------------------------------------------------------------
+MIX_STEPS = (("pm", "create_project"), ("pm", "create_task"), ("am", "create_content"),
+             ("am", "create_invoice"), ("designer", "log_time"), ("sales", "create_lead"),
+             ("am", "read"))
+MIX_MODE = True
+MODULE_PREFIXES = (("/api/projects", "projects"), ("/api/tasks", "taskmanagement"),
+                   ("/api/content", "content"), ("/api/finance", "finance"),
+                   ("/api/timetracking", "timetracking"), ("/api/crm", "crm"),
+                   ("/api/hr", "hr"), ("/api/tenant", "tenant"),
+                   ("/api/identity", "identity"), ("/api/dashboard", "dashboard"),
+                   ("/api/mentions", "identity"), ("/api/reports", "reports"),
+                   ("/api/public", "public"))
+
+
+def module_of(endpoint: str) -> str:
+    path = (endpoint or "").split(" ", 1)[-1]
+    for prefix, name in MODULE_PREFIXES:
+        if path.startswith(prefix):
+            return name
+    return "other"
+
+
+def module_totals(events: list[dict]) -> dict:
+    out: dict = {}
+    for e in events:
+        slot = out.setdefault(module_of(e.get("endpoint")),
+                              {"requests": 0, "writes": 0, "errors": 0})
+        slot["requests"] += 1
+        if e.get("write"):
+            slot["writes"] += 1
+        if e.get("error"):
+            slot["errors"] += 1
+    return dict(sorted(out.items()))
+
+
+def mixed_episode(c: Company, rng: random.Random) -> list[tuple[str, str]]:
+    """One pass over every module the company works in."""
+    have = {p.get("key") for p in c.personas}
+    fallback = c.personas[0].get("key")
+    return [((k if k in have else fallback), a) for k, a in MIX_STEPS]
+
+
+# ---------------------------------------------------------------------------
+# row counts -- what the database holds, so growth is a number not a feeling
+# ---------------------------------------------------------------------------
+ROW_TABLES = (("projects", 'projects."Projects"'), ("tasks", 'taskmanagement."TaskItems"'),
+              ("content", 'content."ContentItems"'), ("leads", 'crm."Leads"'),
+              ("clients", 'crm."ClientAccounts"'), ("invoices", 'billing."Invoices"'),
+              ("time_entries", '"TimeEntries"'))
+
+
+def agency_ids_by_name(names: list[str]) -> dict[str, str]:
+    names = [n for n in names if n]
+    if not names:
+        return {}
+    cond = " or ".join('"Name" = ' + "'" + n.replace("'", "''") + "'" for n in names)
+    code, out = _psql(f'select "Name", "Id" from tenant."Agencies" where {cond}')
+    found = {}
+    if code == 0:
+        for line in out.splitlines():
+            if "|" in line:
+                name, ident = line.split("|", 1)
+                found[name.strip()] = ident.strip()
+    return found
+
+
+def db_row_counts(agency_ids: list[str]) -> dict:
+    """Exact row counts per module, summed over the seeded agencies."""
+    ids = [a for a in agency_ids if UUID_RE.match(a or "")]
+    if not ids:
+        return {}
+    parts = []
+    for module, table in ROW_TABLES:
+        cond = " or ".join(f"\"AgencyId\" = '{a}'" for a in ids)
+        parts.append(f"select '{module}' as m, count(*) as n from {table} where {cond}")
+    cond = " or ".join(f"mm.\"AgencyId\" = '{a}'" for a in ids)
+    parts.append("select 'people' as m, count(distinct mm.\"UserId\") as n "
+                 f'from tenant."AgencyMemberships" mm where {cond}')
+    code, out = _psql(" union all ".join(parts))
+    counts: dict[str, int] = {}
+    if code == 0:
+        for line in out.splitlines():
+            if "|" in line:
+                module, n = line.split("|", 1)
+                try:
+                    counts[module.strip()] = int(n)
+                except ValueError:
+                    continue
+    return counts
+
+
+def read_counts(state_dir: Path) -> list[dict]:
+    path = state_dir / "row-counts.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return data if isinstance(data, list) else []
+
+
+def write_counts(state_dir: Path, sample: dict) -> None:
+    data = read_counts(state_dir)
+    data.append(sample)
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (state_dir / "row-counts.json").write_text(json.dumps(data[-200:], indent=1),
+                                                   encoding="utf-8")
+    except OSError:
+        pass
+
+
+def growth_since(samples: list[dict], hours: int = 24) -> dict:
+    """Row growth over the window, from the stored samples."""
+    if len(samples) < 2:
+        return {}
+    now = datetime.now(UTC)
+    older = [s for s in samples[:-1]
+             if now - datetime.fromisoformat(s["at"]) >= timedelta(hours=max(1, hours - 1))]
+    ref = older[-1] if older else samples[0]
+    out: dict = {"_since": ref.get("at", "")}
+    for module, n in (samples[-1].get("counts") or {}).items():
+        base = (ref.get("counts") or {}).get(module)
+        if isinstance(base, int):
+            out[module] = n - base
+    return out
+
+
 def build_episode(c: Company, rng: random.Random) -> list[tuple[str, str]]:
     """Return [(persona_key, action), ...] for one company story."""
+    if MIX_MODE:
+        return mixed_episode(c, rng)
     personas = {p["key"]: p for p in c.personas}
     flow = c.sc.get("flow") or ["delivery", "content", "finance"]
     story = rng.choice(flow)
@@ -890,25 +1062,17 @@ def build_episode(c: Company, rng: random.Random) -> list[tuple[str, str]]:
     steps = [((k if k in personas else fallback), a) for k, a in steps]
     if rng.random() < 0.25:
         steps.append((rng.choice(list(personas)), "read"))
-    # Route every step to a persona the app actually lets do it. A step nobody can
-    # do is dropped instead of being sent as a guaranteed 403.
-    routed: list[tuple[str, str]] = []
-    for key, action in steps:
-        chosen = None
-        for cand in [key] + [k for k in PERSONA_ORDER if k != key]:
-            if cand in personas and c.can(personas[cand]["email"], ACTION_PERMS.get(action, ())):
-                chosen = cand
-                break
-        if chosen:
-            if chosen != key:
-                note_finding(f"step '{action}' is authored for {key} but ran as {chosen}: "
-                             f"{key} does not hold {', '.join(ACTION_PERMS.get(action, ()))}")
-            routed.append((chosen, action))
-    return routed
+    # No re-routing: the step stays with the persona the workflow authored, and
+    # run_episode has the owner grant the permission for that step and take it
+    # back straight after. That is the company's own model, exercised as written.
+    return steps
 
 
 def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> int:
+    """One company story, with each step's permission granted for the step and
+    revoked after it, instead of the step being moved to whoever holds it."""
     personas = {p["key"]: p for p in c.personas}
+    owner = c.personas[0]["email"]
     steps = build_episode(c, rng)
     bag: dict = {"_members": [personas[k]["email"] for k, _ in steps]}
     done = 0
@@ -916,7 +1080,24 @@ def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> i
         if not REC.budget_left():
             break
         p = personas[key]
+        email = p["email"]
         impl = ACTIONS[action]
+        need = ACTION_PERMS.get(action, ())
+        granted: str | None = None
+        override = ""
+        if need and email != owner and not c.can(email, need):
+            perm = need[0]
+            uid = c.user_id(email)
+            override = f"/api/tenant/agencies/{c.agency}/team-members/{uid}/permission-overrides"
+            if uid:
+                try:
+                    c.call(owner, "PUT", override, {"granted": [perm], "denied": []},
+                           write=True, label="episode_grant")
+                    c._perms.pop(email, None)
+                    granted = perm
+                except SimError as e:
+                    note_permission_gap(f"{c.name}: the owner could not grant {perm} to {key} "
+                                        f"for {action.replace('_', ' ')}: {str(e)[:160]}")
         try:
             impl(c, p, bag, rng)
             done += 1
@@ -926,6 +1107,15 @@ def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> i
             REC.add(endpoint=f"runner {action}", status=0, ms=0, error="runner_exception",
                     error_code="runner_exception", write=False, cold=False, label=action,
                     response=scrub(traceback.format_exc(limit=1)))
+        finally:
+            if granted:
+                try:
+                    c.call(owner, "PUT", override, {"granted": [], "denied": []},
+                           write=True, label="episode_revoke")
+                    c._perms.pop(email, None)
+                except SimError as e:
+                    note_finding(f"{c.name}: the override granted to {key} for "
+                                 f"{action.replace('_', ' ')} could not be cleared: {str(e)[:160]}")
         time.sleep(rng.uniform(*think))
     return done
 
@@ -992,12 +1182,30 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
     if weight < IDLE_WEIGHT and not args.force:
         info["skipped"] = "overnight idle window"
         return info
-    REC.max_requests = max(20, int(args.max_requests * weight))
+    n_before = len(REC.events)
+    counts_now = db_row_counts([c.agency for c in companies]) or api_row_counts(companies)
+    with REC.lock:
+        del REC.events[n_before:]          # bookkeeping reads are not load
+    rows_now = sum(counts_now.values()) if counts_now else None
+    plan = ramp_plan(Path(args.state_dir), rows_now)
+    ceiling = min(plan["requests"], max(20, args.max_requests))
+    REC.max_requests = max(20, int(ceiling * weight))
+    info.update({"row_counts": counts_now, "ramp": plan, "ramp_ceiling": ceiling})
     workers = max(1, min(args.workers, int(round(args.workers * max(weight, 0.2)))))
     info["workers"] = workers
     info["budget"] = REC.max_requests
     deadline = time.time() + args.duration
     seeds = [(c, random.Random(random.random())) for c in companies]
+    if MIX_MODE:
+        # every run covers every module once per company before the random
+        # stories spend what is left of the budget
+        ran = 0
+        for c, rng in seeds:
+            if not REC.budget_left():
+                break
+            run_episode(c, rng, (args.min_interval, args.min_interval * 2))
+            ran += 1
+        info["mix_episodes"] = ran
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = []
         i = 0
@@ -1400,9 +1608,18 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
                                    "privacyPolicyVersion": privacy},
                           write=True, label="register_owner", actor=email, role="New owner",
                           obj=f"SIM signup {stamp}")
-        out["steps"].append({"step": "register", "agencyId": reg.get("agencyId") if isinstance(reg, dict) else None})
+        owner_id = (reg or {}).get("userId") if isinstance(reg, dict) else None
+        out["steps"].append({"step": "register",
+                             "agencyId": (reg or {}).get("agencyId") if isinstance(reg, dict) else None,
+                             "userId": owner_id})
     except SimError as e:
-        out["blocked"].append(f"register: {e}")
+        msg = str(e)
+        if "429" in msg:
+            # The app limits owner signups to five per hour per IP. Reported, not retried.
+            out["blocked"].append("register: rate limited by the app (5 owner signups per hour "
+                                  "per IP); the signup leg cannot run again this hour")
+        else:
+            out["blocked"].append(f"register: {e}")
         return out
     try:
         tok = (api.request("POST", "/api/identity/auth/login",
@@ -1413,6 +1630,21 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
         return out
     if not tok:
         out["blocked"].append("register returned no usable login")
+        return out
+    # Registering an owner does not create a tenant: the agency and its workspace are a
+    # second call, and it needs country and timeZoneId (a "timezone" field is a 400).
+    try:
+        made = api.request("POST", "/api/tenant/agencies", token=tok,
+                           payload={"name": f"SIM {c.name.split()[0]} signup {stamp}",
+                                    "country": "EG", "timeZoneId": "Africa/Cairo",
+                                    "currency": c.currency},
+                           write=True, label="create_agency", actor=email, role="New owner",
+                           obj=f"SIM agency {stamp}") or {}
+        new_agency = made.get("agencyId") or made.get("id")
+        out["steps"].append({"step": "create agency", "agencyId": new_agency})
+        record_signup_artifact(new_agency, owner_id or "", made.get("name") or f"SIM signup {stamp}")
+    except SimError as e:
+        out["blocked"].append(f"create agency: {e}")
         return out
     try:
         ctx = api.request("GET", "/api/identity/context", token=tok, label="context",
@@ -1592,6 +1824,240 @@ def story_hr_window(c: Company, rng: random.Random) -> dict:
     path = spec.get("probePath") or "/api/hr/employees"
     return story_permission_revocation(c, rng, key=key, path=path,
                                        title="HR visibility for a period, then removed")
+
+
+# ---------------------------------------------------------------------------
+# permission cycle -- every permission the workflow needs, granted by the owner
+# to the persona that lacks it, used by that persona, revoked, refusal proved
+# ---------------------------------------------------------------------------
+# The workflow model is: the owner grants a permission for a task, the person
+# does the work, the owner takes it back. Nothing here falls back to the owner
+# for the work itself; the owner only ever sets and clears the override.
+PERMISSION_CYCLE = (
+    ("content.create", ("am", "copy", "designer", "pm"), "POST", "/api/content", "content"),
+    ("content.update", ("am", "copy", "designer", "pm"),
+     "PUT", "/api/content/{content}", "content_update"),
+    ("projects.create", ("am", "pm", "ops", "gm"), "POST", "/api/projects", "project"),
+    ("finance.create", ("am", "finance", "ops", "gm", "pm"), "POST", "/api/finance/invoices", "invoice"),
+    ("finance.view", ("am", "finance", "ops", "gm"), "GET", "/api/finance/invoices", None),
+    ("clients.create", ("sales", "am", "ops", "gm", "pm"), "POST", "/api/crm/leads", "lead"),
+    ("clients.view", ("sales", "am", "ops", "gm", "pm"), "GET", "/api/crm/clients", None),
+    ("hr.view", ("pm", "ops", "gm", "am"), "GET", "/api/hr/employees", None),
+)
+# A permission gate is open when the request reached the handler, whatever the
+# handler then made of it. 400/409/422/500 all mean the caller was allowed in.
+GATE_OPEN_EXTRA = (400, 409, 422, 500)
+GATE_CLOSED = (401, 403)
+GATE_INCONCLUSIVE = (0, 404, 405)
+
+
+
+def _cycle_target(c: Company, prefer: tuple[str, ...], key: str) -> tuple[str, str]:
+    """The person the owner elevates: the first preferred job role in this
+    scenario that does not already hold the permission, else the first one."""
+    owner = c.personas[0]["email"]
+    by_key = {p.get("key"): p["email"] for p in c.personas if p.get("email")}
+    order = list(dict.fromkeys(list(prefer) + [p.get("key") for p in c.personas]))
+    candidates = [(k, by_key[k]) for k in order if k and k in by_key and by_key[k] != owner]
+    for k, email in candidates:
+        if key not in c.perms_of(email):
+            return email, k
+    return (candidates[0][1], candidates[0][0]) if candidates else ("", "")
+
+
+def _gate(c: Company, email: str, method: str, path: str, payload, label: str) -> tuple[int, str]:
+    """The HTTP status the app answered this persona with, refusal body kept."""
+    try:
+        c.call(email, method, path, payload, write=(method != "GET"), label=label)
+        return 200, "ok"
+    except SimError as e:
+        m = re.search(r"-> (\d{3})", str(e))
+        return (int(m.group(1)) if m else 0), str(e)[:220]
+
+
+def _ids_in(payload, want_status: tuple[str, ...] = ()) -> list[str]:
+    """Every id under a board/list response, preferring items in the wanted state."""
+    plain, wanted = [], []
+    stack = [payload]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            if node.get("id"):
+                st = str(node.get("status") or node.get("state") or "")
+                (wanted if st in want_status else plain).append(str(node["id"]))
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return list(dict.fromkeys(wanted + plain))
+
+
+def _cycle_context(c: Company, owner: str) -> tuple[str | None, str | None]:
+    """A project and the client that project itself belongs to."""
+    try:
+        rows = _rows(c.call(owner, "GET", "/api/projects", label="cycle_projects"),
+                     "projects", "items")
+    except SimError:
+        rows = []
+    for row in rows:
+        pid = str(row.get("id") or "")
+        if pid:
+            return pid, c.client_of_project(pid) or (str(row.get("clientAccountId") or "") or None)
+    if not c.clients:
+        try:
+            c.refresh_clients()
+        except SimError:
+            pass
+    return None, (c.clients[0]["id"] if c.clients else None)
+
+
+def _cycle_content(c: Company, owner: str) -> str | None:
+    """One content item the persona can be asked to submit for review."""
+    for path in ("/api/content/kanban", "/api/content"):
+        try:
+            ids = _ids_in(c.call(owner, "GET", path, label="cycle_content"),
+                          ("Idea", "Draft", "InProgress", "In Progress"))
+        except SimError:
+            continue
+        if ids:
+            return ids[0]
+    return None
+
+
+def _cycle_payload(c: Company, kind: str | None, project_id, client_id, content_id,
+                   rng: random.Random):
+    """The same body shape the workflow itself sends, dates included as sent today."""
+    if kind is None:
+        return None
+    stamp = rng.randint(1000, 9999)
+    if kind == "content":
+        return {"title": f"{MARK}perm post {stamp}", "description": f"{TAG} permission probe",
+                "type": "Post", "platform": "Facebook", "clientId": client_id,
+                "projectId": project_id,
+                "dueDate": (datetime.now(UTC) + timedelta(days=3)).isoformat()}
+    if kind == "content_update":
+        # PUT /api/content/{id} is the update route; submit-review asks for
+        # content.publish, a different permission, so it is not this probe.
+        return {"title": f"{MARK}perm rename {stamp}"}
+    if kind == "project":
+        return {"name": f"{MARK}perm retainer {stamp}", "clientAccountId": client_id,
+                "type": "Retainer", "priority": "Medium", "budget": 15000,
+                "currency": c.currency, "startDate": datetime.now(UTC).isoformat(),
+                "endDate": (datetime.now(UTC) + timedelta(days=30)).isoformat(),
+                "description": f"{TAG} permission probe", "tags": TAG}
+    if kind == "invoice":
+        return {"clientAccountId": client_id, "projectId": project_id, "taxRate": 14,
+                "currency": c.currency, "issueDateUtc": datetime.now(UTC).isoformat(),
+                "dueDateUtc": (datetime.now(UTC) + timedelta(days=14)).isoformat(),
+                "notes": f"{TAG} permission probe",
+                "items": [{"description": f"{TAG} retainer", "quantity": 1, "unitPrice": 2500}]}
+    if kind == "lead":
+        return {"companyName": f"{MARK}perm lead {stamp}", "contactName": "SIM Contact",
+                "contactEmail": f"sim{stamp}@example.test", "industry": "Retail",
+                "country": "EG", "city": "Cairo", "source": "Referral",
+                "priority": "Medium", "estimatedValue": 10000,
+                "notes": f"{TAG} permission probe"}
+    return None
+
+
+def permission_cycle(c: Company, rng: random.Random) -> dict:
+    """For each permission the workflow needs: owner grants it to the persona,
+    that persona does the work, the owner revokes it, and the refusal is proved.
+
+    The verdict is read off the status codes, never assumed: the gate must be
+    closed before the grant, open while granted, and closed again after it.
+    """
+    out: dict = {"against": c.name, "story": "grant, act, revoke for every permission the workflow needs",
+                 "rows": [], "blocked": []}
+    owner = _actor_for(c, ("members.manage",), prefer=("owner", "admin"))
+    if not owner:
+        out["blocked"].append("no persona holds members.manage, so no override can be set")
+        return out
+    project_id, client_id = _cycle_context(c, owner)
+    content_id = _cycle_content(c, owner)
+    out["context"] = {"project": project_id, "client": client_id, "content": content_id}
+    for key, prefer, method, path, kind in PERMISSION_CYCLE:
+        target, pkey = _cycle_target(c, prefer, key)
+        probe = f"{method} {path}"
+        row: dict = {"permission": key, "persona": target or "no eligible persona in this scenario",
+                     "personaKey": pkey, "probe": probe, "steps": [], "verdict": ""}
+        if not target:
+            row["verdict"] = "skipped: this scenario has nobody outside the owner to elevate"
+            out["rows"].append(row)
+            continue
+        if key in c.perms_of(target):
+            row["verdict"] = "default: the persona already holds it, so there is nothing to grant"
+            out["rows"].append(row)
+            continue
+        uid = c.user_id(target)
+        if not uid:
+            row["verdict"] = "blocked: the app returned no user id for the persona"
+            out["rows"].append(row)
+            continue
+        if "{content}" in path and not content_id:
+            row["verdict"] = "blocked: no content item to act on for this probe"
+            out["rows"].append(row)
+            continue
+        real_path = path.format(content=content_id or "")
+        payload = _cycle_payload(c, kind, project_id, client_id, content_id, rng)
+        before, before_detail = _gate(c, target, method, real_path, payload, "cycle_before_grant")
+        row["steps"].append({"step": "before grant", "status": before, "detail": before_detail})
+        override = f"/api/tenant/agencies/{c.agency}/team-members/{uid}/permission-overrides"
+        try:
+            c.call(owner, "PUT", override, {"granted": [key], "denied": []},
+                   write=True, label="cycle_grant")
+        except SimError as e:
+            row["steps"].append({"step": "grant", "error": str(e)[:200]})
+            row["verdict"] = "fail: the owner could not set the override"
+            out["rows"].append(row)
+            continue
+        c._perms.pop(target, None)
+        listed = key in c.perms_of(target)
+        row["steps"].append({"step": "grant", "who": c.name_of(owner) or c.role_of(owner),
+                             "to": c.name_of(target) or c.role_of(target),
+                             "listedInContext": listed})
+        during, during_detail = _gate(c, target, method, real_path, payload, "cycle_while_granted")
+        row["steps"].append({"step": "act as the persona", "status": during, "detail": during_detail})
+        try:
+            c.call(owner, "PUT", override, {"granted": [], "denied": []},
+                   write=True, label="cycle_revoke")
+        except SimError as e:
+            row["steps"].append({"step": "revoke", "error": str(e)[:200]})
+            row["verdict"] = "fail: the owner could not clear the override"
+            out["rows"].append(row)
+            continue
+        c._perms.pop(target, None)
+        still = key in c.perms_of(target)
+        after, after_detail = _gate(c, target, method, real_path, payload, "cycle_after_revoke")
+        row["steps"].append({"step": "after revoke", "status": after, "detail": after_detail,
+                             "stillListed": still})
+        if before not in GATE_CLOSED:
+            row["verdict"] = (f"inconclusive: the persona reached {real_path} before any grant "
+                              f"({before}), so this probe does not test '{key}'")
+        elif not listed:
+            row["verdict"] = "fail: the grant never showed up in the persona's context"
+            note_finding(f"{c.name}: the owner granted '{key}' to {target} but /api/identity/context "
+                         "never listed it")
+        elif during in GATE_CLOSED:
+            row["verdict"] = f"fail: the grant did not open the endpoint ({during} while granted)"
+            note_finding(f"{c.name}: '{key}' was granted to {target} and listed in context, but "
+                         f"{probe} still answered {during}")
+        elif during in GATE_INCONCLUSIVE:
+            row["verdict"] = f"inconclusive: the probe answered {during}"
+        elif after not in GATE_CLOSED:
+            row["verdict"] = f"fail: still allowed after the revoke ({after})"
+            note_finding(f"{c.name}: '{key}' survived its own revocation for {target}: {probe} "
+                         f"answered {after} after the owner cleared the override")
+        elif during == 200:
+            row["verdict"] = "pass"
+        elif during == 500:
+            row["verdict"] = ("pass: the gate opened (500 from the handler, the known DateTime "
+                              "defect) and closed after the revoke")
+        elif still:
+            row["verdict"] = f"fail: the revoke left '{key}' listed in context"
+        else:
+            row["verdict"] = f"pass: the gate opened ({during} from the handler, not a refusal) and closed after the revoke"
+        out["rows"].append(row)
+    return out
 
 
 def _rows_of(payload) -> list:
@@ -1824,6 +2290,36 @@ def story_client_thread(c: Company, rng: random.Random) -> dict:
 
 
 def mode_seed(api: Api, companies: list[Company], args) -> dict:
+    if getattr(args, "only_signup", False):
+        info = {"mode": "seed", "onlySignup": True}
+        info["signup"] = [story_signup(api, c, random.Random(hash(c.name) & 0xFFFF)) for c in companies]
+        for row in info["signup"]:
+            print(f"\n== signup: {row.get('against')}", flush=True)
+            for st in row.get("steps", []):
+                print(f"  {st}", flush=True)
+            for b in row.get("blocked", []):
+                print(f"  blocked: {b}", flush=True)
+        info["findings"] = list(FINDINGS)
+        return info
+    if getattr(args, "only_cycle", False):
+        info = {"mode": "seed", "cap": args.cap, "onlyCycle": True}
+        cycles = []
+        for c in companies:
+            try:
+                cycles.append(permission_cycle(c, random.Random((hash(c.name) + 3) & 0xFFFF)))
+            except Exception as e:  # noqa: BLE001
+                cycles.append({"against": c.name, "story": "permission cycle", "rows": [],
+                               "blocked": [f"harness error in the permission cycle: {type(e).__name__}: {e}"]})
+        info["permissionCycle"] = cycles
+        for cyc in cycles:
+            print(f"\n== permission cycle: {cyc.get('against')}")
+            for row in cyc.get("rows", []):
+                st = " ".join(f"{s['step']}={s.get('status', s.get('error', ''))}" for s in row.get("steps", []))
+                print(f"  {row['permission']:16s} {row['persona']:28s} {row['verdict']}   [{st}]")
+            for b in cyc.get("blocked", []):
+                print(f"  blocked: {b}")
+        info["findings"] = list(FINDINGS)
+        return info
     w = warmup(api)
     REC.max_requests = args.cap
     info = {"mode": "seed", "cap": args.cap, "warmup_ms": w["ms"], "cold_start": w["cold"]}
@@ -1871,6 +2367,21 @@ def mode_seed(api: Api, companies: list[Company], args) -> dict:
                                    "blocked": [f"harness error in the client story: {type(e).__name__}: {e}"],
                                    "steps": []})
     info["clientThread"] = client_stories
+    cycles = []
+    for c in companies:
+        try:
+            cycles.append(permission_cycle(c, random.Random((hash(c.name) + 3) & 0xFFFF)))
+        except Exception as e:  # noqa: BLE001
+            cycles.append({"against": c.name, "story": "permission cycle", "rows": [],
+                           "blocked": [f"harness error in the permission cycle: {type(e).__name__}: {e}"]})
+    info["permissionCycle"] = cycles
+    for cyc in cycles:
+        print(f"\n== permission cycle: {cyc.get('against')}")
+        for row in cyc.get("rows", []):
+            st = " ".join(f"{s['step']}={s.get('status', s.get('error', ''))}" for s in row.get("steps", []))
+            print(f"  {row['permission']:16s} {row['persona']:28s} {row['verdict']}   [{st}]")
+        for b in cyc.get("blocked", []):
+            print(f"  blocked: {b}")
     info["findings"] = list(FINDINGS)
     return info
 
@@ -1951,7 +2462,244 @@ def mode_reset(api: Api, companies: list[Company], args) -> dict:
                                   "paid invoices (kept as financial history)",
                                   "archived tasks/projects (soft-archived by the API)"]
         report["companies"].append({"company": c.name, **removed})
+    # the signup leg leaves an owner and an agency the API cannot delete itself
+    try:
+        artifacts = json.loads(SIGNUP_ARTIFACTS.read_text(encoding="utf-8")) if SIGNUP_ARTIFACTS.exists() else []
+    except (OSError, ValueError):
+        artifacts = []
+    cleanup, kept = [], []
+    for art in (artifacts if isinstance(artifacts, list) else []):
+        if not isinstance(art, dict):
+            continue
+        res = db_cleanup_signup(art.get("agencyId", ""), art.get("ownerUserId", ""))
+        cleanup.append({"agencyId": art.get("agencyId"), "name": art.get("name", ""),
+                        "status": res["status"], "deleted": res["deleted"],
+                        "refused": res["refused"], "remaining": res["remaining"]})
+        if res["status"] not in ("cleaned", "nothing to do: no agency with that id"):
+            kept.append(art)
+    report["signupCleanup"] = cleanup
+    try:
+        if kept:
+            SIGNUP_ARTIFACTS.write_text(json.dumps(kept, indent=1), encoding="utf-8")
+        elif SIGNUP_ARTIFACTS.exists():
+            SIGNUP_ARTIFACTS.unlink()
+    except OSError:
+        pass
     return report
+
+
+
+# ---------------------------------------------------------------------------
+# signup cleanup -- registering an owner creates a person and an agency that the
+# API itself cannot delete, so they are recorded as they are made and removed
+# from the database here, by id, at reset time
+# ---------------------------------------------------------------------------
+DB_VAULT = Path("/home/sandbox/.vault/monsterasp-test-db-db83347-02b4f8")
+DB_DSN_DEFAULT = ("host=db83347.public.databaseasp.net port=5432 "
+                  "dbname=db83347 user=db83347 sslmode=prefer")
+SIGNUP_ARTIFACTS: Path = Path("signup-artifacts.json")
+UUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
+# Any row in these tables means the agency is doing real work, and cleanup refuses.
+BUSINESS_TABLES = (("crm", "ClientAccounts"), ("crm", "Leads"), ("projects", "Projects"),
+                   ("content", "ContentItems"), ("billing", "Invoices"),
+                   ("taskmanagement", "TaskItems"), ("contracts", "Contracts"),
+                   ("campaign", "Campaigns"))
+
+
+def set_state_dir(path: str) -> None:
+    """Point the signup ledger at the run's state directory."""
+    global SIGNUP_ARTIFACTS
+    SIGNUP_ARTIFACTS = Path(path) / "signup-artifacts.json"
+
+
+def _psql(sql: str) -> tuple[int, str]:
+    """One statement against the test database. Credentials stay out of the code."""
+    env = dict(os.environ)
+    if not env.get("PGPASSWORD") and (DB_VAULT / "password").exists():
+        env["PGPASSWORD"] = (DB_VAULT / "password").read_text().strip()
+    dsn = os.environ.get("SIM_DB_DSN", DB_DSN_DEFAULT)
+    if "SIM_DB_DSN" not in os.environ and (DB_VAULT / "username").exists():
+        user = (DB_VAULT / "username").read_text().strip()
+        dsn = re.sub(r"user=\S+", f"user={user}", dsn)
+    try:
+        p = subprocess.run(["psql", dsn, "-v", "ON_ERROR_STOP=1", "-t", "-A", "-F", "|", "-c", sql],
+                           capture_output=True, text=True, env=env, timeout=60)
+        return p.returncode, (p.stdout or "") + (p.stderr or "")
+    except (OSError, subprocess.SubprocessError) as e:
+        return 1, f"{type(e).__name__}: {e}"
+
+
+def _db_business_counts(agency_id: str) -> dict[str, int]:
+    """Rows of real work in the agency: any of these and cleanup refuses."""
+    parts = [f"select '{s}.{t}' as t, count(*) as n from {s}.\"{t}\" where \"AgencyId\" = '{agency_id}'"
+             for s, t in BUSINESS_TABLES]
+    code, out = _psql(" union all ".join(parts))
+    found: dict[str, int] = {}
+    if code != 0:
+        return found
+    for line in out.splitlines():
+        if "|" not in line:
+            continue
+        name, n = line.split("|", 1)
+        try:
+            if int(n) > 0:
+                found[name] = int(n)
+        except ValueError:
+            continue
+    return found
+
+
+def _db_count(table: str, column: str, value: str) -> int:
+    code, out = _psql(f"select count(*) from {table} where \"{column}\" = '{value}'")
+    if code != 0:
+        return -1
+    try:
+        return int(out.strip().splitlines()[0])
+    except (ValueError, IndexError):
+        return -1
+
+
+def _db_delete_all(column: str, value: str, skip: tuple[str, ...] = ()) -> tuple[dict, list[str]]:
+    """Delete every row that carries this id, in one pass over the catalog.
+
+    Each table is tried inside its own exception block, so a table that a
+    foreign key still holds is reported and retried on the next pass instead of
+    aborting the whole cleanup. Nothing is forced.
+    """
+    skip_clause = ""
+    if skip:
+        listed = ",".join(f"'{t}'" for t in skip)
+        skip_clause = f"AND (table_schema||'.'||table_name) NOT IN ({listed})"
+    sql = f"""
+DO $clean$
+DECLARE r record; n bigint;
+BEGIN
+  FOR r IN SELECT table_schema, table_name FROM information_schema.columns
+           WHERE column_name = '{column}'
+             AND table_schema NOT IN ('pg_catalog','information_schema') {skip_clause}
+  LOOP
+    BEGIN
+      EXECUTE format('delete from %I.%I where %I = %L',
+                     r.table_schema, r.table_name, '{column}', '{value}');
+      GET DIAGNOSTICS n = ROW_COUNT;
+      IF n > 0 THEN RAISE NOTICE 'deleted % from %.%', n, r.table_schema, r.table_name; END IF;
+    EXCEPTION WHEN others THEN
+      RAISE NOTICE 'blocked %.%: %', r.table_schema, r.table_name, SQLERRM;
+    END;
+  END LOOP;
+END $clean$;
+"""
+    deleted: dict[str, int] = {}
+    blocked: list[str] = []
+    code, out = _psql(sql)
+    for line in out.splitlines():
+        hit = re.search(r"NOTICE:\s+deleted (\d+) from (\S+)", line)
+        if hit:
+            deleted[hit.group(2)] = deleted.get(hit.group(2), 0) + int(hit.group(1))
+            continue
+        miss = re.search(r"NOTICE:\s+blocked (\S+):", line)
+        if miss:
+            blocked.append(miss.group(1))
+    return deleted, blocked
+
+
+def _db_left(agency_id: str) -> dict[str, int]:
+    """What still carries the agency id, read back after the deletes."""
+    sql = f"""
+DO $left$
+DECLARE r record; n bigint;
+BEGIN
+  FOR r IN SELECT table_schema, table_name FROM information_schema.columns
+           WHERE column_name = 'AgencyId'
+             AND table_schema NOT IN ('pg_catalog','information_schema')
+  LOOP
+    EXECUTE format('select count(*) from %I.%I where %I = %L',
+                   r.table_schema, r.table_name, 'AgencyId', '{agency_id}') INTO n;
+    IF n > 0 THEN RAISE NOTICE 'left % in %.%', n, r.table_schema, r.table_name; END IF;
+  END LOOP;
+  SELECT count(*) INTO n FROM tenant."Agencies" WHERE "Id" = '{agency_id}';
+  IF n > 0 THEN RAISE NOTICE 'left % in tenant.Agencies', n; END IF;
+END $left$;
+"""
+    code, out = _psql(sql)
+    left: dict[str, int] = {}
+    for line in out.splitlines():
+        hit = re.search(r"NOTICE:\s+left (\d+) in (\S+)", line)
+        if hit:
+            left[hit.group(2)] = int(hit.group(1))
+    return left
+
+
+def db_cleanup_signup(agency_id: str, owner_user_id: str = "") -> dict:
+    """Remove one signup agency and its owner, and nothing else.
+
+    Refuses when the agency holds business data, so a seeded agency can never be
+    taken down by a wrong id. The result says what was deleted and what stayed.
+    """
+    out: dict = {"agencyId": agency_id, "ownerUserId": owner_user_id, "status": "",
+                 "deleted": {}, "refused": [], "remaining": {}}
+    if not UUID_RE.match(agency_id or ""):
+        out["status"] = "refused: the agency id is not a GUID"
+        return out
+    if _db_count('tenant."Agencies"', "Id", agency_id) <= 0:
+        out["status"] = "nothing to do: no agency with that id"
+        return out
+    busy = _db_business_counts(agency_id)
+    if busy:
+        out["refused"] = [f"{t}: {n} row(s)" for t, n in sorted(busy.items())]
+        out["status"] = "refused: this agency holds business data"
+        return out
+    for _ in range(3):
+        deleted, blocked = _db_delete_all("AgencyId", agency_id, skip=('tenant.Agencies',))
+        for table, n in deleted.items():
+            out["deleted"][table] = out["deleted"].get(table, 0) + n
+        if not blocked:
+            break
+    code, txt = _psql(f'delete from tenant."Agencies" where "Id" = \'{agency_id}\'')
+    if code != 0:
+        out["status"] = f"failed: the agency row would not delete ({txt.strip()[:160]})"
+        return out
+    out["deleted"]['tenant.Agencies'] = 1
+    if owner_user_id and UUID_RE.match(owner_user_id):
+        for column in ("UserId", "ApplicationUserId"):
+            for _ in range(2):
+                more, blocked = _db_delete_all(column, owner_user_id)
+                for table, n in more.items():
+                    out["deleted"][table] = out["deleted"].get(table, 0) + n
+                if not blocked:
+                    break
+        if _db_count('tenant."AgencyMemberships"', "UserId", owner_user_id) <= 0:
+            code, txt = _psql(f'delete from identity."Users" where "Id" = \'{owner_user_id}\'')
+            if code == 0:
+                out["deleted"]['identity.Users'] = 1
+            else:
+                out["remaining"]['identity.Users'] = txt.strip()[:160]
+        else:
+            out["remaining"]['identity.Users'] = "kept: the person still belongs to another agency"
+    left = _db_left(agency_id)
+    if left:
+        out["remaining"]["agency_rows"] = left
+    out["status"] = "cleaned" if not out["remaining"] else "cleaned with leftovers"
+    return out
+
+def record_signup_artifact(agency_id: str, owner_user_id: str, name: str = "") -> None:
+    """Remember what the signup leg created, so --mode reset can take it away."""
+    if not agency_id:
+        return
+    try:
+        data = json.loads(SIGNUP_ARTIFACTS.read_text(encoding="utf-8")) if SIGNUP_ARTIFACTS.exists() else []
+    except (OSError, ValueError):
+        data = []
+    if not isinstance(data, list):
+        data = []
+    data = [d for d in data if isinstance(d, dict) and d.get("agencyId") != agency_id]
+    data.append({"agencyId": agency_id, "ownerUserId": owner_user_id, "name": name,
+                 "at": datetime.now(UTC).isoformat()})
+    try:
+        SIGNUP_ARTIFACTS.parent.mkdir(parents=True, exist_ok=True)
+        SIGNUP_ARTIFACTS.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    except OSError:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -2043,7 +2791,8 @@ def story_lines(entries: list) -> list[str]:
     return out
 
 
-def build_report(state_dir: Path, hours: int = 24) -> dict:
+def build_report(state_dir: Path, hours: int = 24, counts: dict | None = None,
+                  growth: dict | None = None) -> dict:
     hist = read_history(state_dir)
     now = datetime.now(UTC)
     win_start = now - timedelta(hours=hours)
@@ -2091,6 +2840,32 @@ def build_report(state_dir: Path, hours: int = 24) -> dict:
             alerts.append(f"p95 doubled: {ep} {prev_stats[ep]['p95']}ms -> {cur_stats[ep]['p95']}ms (x{ratio})")
     for k, v in new_errors.items():
         alerts.append(f"new error: {k} (x{v['count']})")
+    # per-module request/write counts: one story per module, every run
+    modules = module_totals(cur)
+    # failures with the endpoint and status that produced them
+    fails: dict = {}
+    for e in cur:
+        if not e.get("error"):
+            continue
+        key = (e.get("endpoint"), e.get("status"))
+        slot = fails.setdefault(key, {"endpoint": key[0], "status": key[1], "count": 0,
+                                      "sample": (e.get("response") or "")[:200]})
+        slot["count"] += 1
+    failures = sorted(fails.values(), key=lambda x: x["count"], reverse=True)[:20]
+    # the two product defects that stay at the top of the report until they clear
+    known_broken = []
+    for what, needle in (("content create", "POST /api/content"),
+                         ("invoice create", "POST /api/finance/invoices")):
+        n = sum(1 for e in cur
+                if (e.get("endpoint") or "").startswith(needle) and e.get("status") == 500)
+        if n:
+            known_broken.append({
+                "what": what,
+                "count": n,
+                "endpoint": needle,
+                "cause": ("HTTP 500 on a DateTime field: the client sends +00:00 and the "
+                          "server rejects the value (docs/known-defects.md)"),
+            })
     return {
         "generated_at": now.isoformat(),
         "window_hours": hours,
@@ -2110,6 +2885,12 @@ def build_report(state_dir: Path, hours: int = 24) -> dict:
         "blocked_steps": sum(1 for e in cur_entries
                              for k in ("signup", "permissionStory", "hrWindow", "clientThread")
                              for st in (e.get(k) or []) for _ in (st.get("blocked") or [])),
+        "modules": modules,
+        "failures": failures,
+        "known_broken": known_broken,
+        "row_counts": counts or {},
+        "growth": growth or {},
+        "mix": [f"{persona}: {action}" for persona, action in MIX_STEPS],
         "coverage": {
             "endpoints": len(cur_stats),
             "stories_run": sum(1 for e in cur_entries
@@ -2125,6 +2906,58 @@ def report_markdown(rep: dict) -> str:
                  f"{rep['requests']} requests ({rep['writes']} writes), "
                  f"error rate {rep['error_rate']*100:.1f}%, cold starts {rep['cold_starts']}")
     lines.append("")
+    if rep.get("known_broken"):
+        lines.append("## Still broken (product side, not the harness)")
+        lines.append("")
+        for b in rep["known_broken"]:
+            lines.append(f"- **{b['what']}** - `{b['endpoint']}` returned HTTP 500 "
+                         f"{b['count']}x in this window. {b['cause']}")
+        lines.append("")
+    lines.append(f"Runs fired: {rep['bursts']} in the last {rep['window_hours']}h.")
+    lines.append("")
+    if rep.get("modules"):
+        lines.append("## Modules exercised (requests / writes / errors)")
+        lines.append("")
+        lines.append("| module | requests | writes | errors |")
+        lines.append("|---|---|---|---|")
+        for mod, m in rep["modules"].items():
+            lines.append(f"| {mod} | {m['requests']} | {m['writes']} | {m['errors']} |")
+        lines.append("")
+        lines.append("Story mix per run: " + ", ".join(rep.get("mix") or []) + ".")
+        lines.append("")
+    if rep.get("row_counts"):
+        lines.append("## Rows in the test database")
+        lines.append("")
+        lines.append("| table | rows now | change over window |")
+        lines.append("|---|---|---|")
+        g = rep.get("growth") or {}
+        for mod, n in rep["row_counts"].items():
+            d = g.get(mod)
+            if isinstance(d, int):
+                lines.append(f"| {mod} | {n} | {'+' if d >= 0 else ''}{d} |")
+            else:
+                lines.append(f"| {mod} | {n} | - |")
+        lines.append("")
+        if g.get("_since"):
+            lines.append(f"Change measured against the sample at {g['_since'][:16]}Z. "
+                         "Cleanup is manual, so this is the growth the test database is carrying.")
+        else:
+            lines.append("First sample: growth shows from the next daily report.")
+        lines.append("")
+    else:
+        lines.append("## Rows in the test database")
+        lines.append("")
+        lines.append("Row counts unavailable in this environment (no database credentials).")
+        lines.append("")
+    if rep.get("failures"):
+        lines.append("## Failures by endpoint and status")
+        lines.append("")
+        lines.append("| endpoint | status | count | sample body |")
+        lines.append("|---|---|---|---|")
+        for f in rep["failures"]:
+            sample = (f["sample"] or "").replace("|", "/").replace(chr(10), " ")[:160]
+            lines.append(f"| `{f['endpoint']}` | {f['status']} | {f['count']} | {sample} |")
+        lines.append("")
     if rep["alerts"]:
         lines.append("## Alerts")
         lines += [f"- {a}" for a in rep["alerts"]]
@@ -2164,6 +2997,330 @@ def report_markdown(rep: dict) -> str:
                  f"{rep.get('blocked_steps', 0)} steps ended blocked and are listed above as blocked, "
                  "not as passing. Modules with no story yet are not exercised by this window.")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# per-run report -- one file per run, written next to the run JSON, appended to
+# Notion when a token is configured, and pushed to Slack only when it fails
+# ---------------------------------------------------------------------------
+COUNT_ENDPOINTS = (("projects", "/api/projects"), ("tasks", "/api/tasks"),
+                   ("content", "/api/content"), ("leads", "/api/crm/leads"),
+                   ("clients", "/api/crm/clients"), ("invoices", "/api/finance/invoices"),
+                   ("time_entries", "/api/timetracking/entries"))
+
+
+def api_row_counts(companies: list) -> dict:
+    """Row counts from the list endpoints, for environments without DB access."""
+    counts: dict = {}
+    for c in companies:
+        owner = c.personas[0]["email"]
+        for module, path in COUNT_ENDPOINTS:
+            try:
+                out = c.call(owner, "GET", f"{path}?page=1&pageSize=1", label="row_count")
+            except SimError:
+                continue
+            n = None
+            if isinstance(out, dict):
+                for key in ("totalCount", "total", "count"):
+                    if isinstance(out.get(key), int):
+                        n = out[key]
+                        break
+                if n is None and isinstance(out.get("items"), list):
+                    n = len(out["items"])
+            if n is not None:
+                counts[module] = counts.get(module, 0) + n
+    return counts
+
+
+def run_id_of(info: dict) -> str:
+    return (os.environ.get("GITHUB_RUN_ID")
+            or (info.get("started_at") or "").replace(":", "").replace("-", "")[:15]
+            or "local")
+
+
+KNOWN_BROKEN = ("POST /api/content", "POST /api/finance/invoices")
+KNOWN_NOISE = ("POST /api/projects/{id}/members",)
+AVAIL_STATUSES = {0, 429, 502, 503, 504}
+RAMP_BASE_REQUESTS = 120
+RAMP_MIN_REQUESTS = 40
+RAMP_MAX_REQUESTS = 600
+RAMP_AVAIL_LIMIT = 0.05
+RAMP_ANY_LIMIT = 0.30
+ALERT_RATE = 0.25
+HOST_NOTE = (
+    "Host: MonsterASP.NET Free plan, shared Windows app pool. Limits that look like product "
+    "failures: 256 MB private-bytes memory per website, and going over it recycles the app pool "
+    "(slow first request, dropped sessions, occasional 503); idle timeout 3 hours, after which "
+    "the site is stopped and the next request pays a cold start; AlwaysRunning is not available "
+    "on Free; CPU is shared with other sites on the pool. Sources: "
+    "https://help.monsterasp.net/websites/configuration/memory-limit and "
+    "https://help.monsterasp.net/websites/configuration/always-running . Read a 502/503/504 "
+    "burst, a cold start, or a p95 jump across every endpoint at once as a host event first."
+)
+
+
+def is_known_broken(e: dict) -> bool:
+    return any((e.get("endpoint") or "").startswith(k) for k in KNOWN_BROKEN)
+
+
+def is_known_noise(e: dict) -> bool:
+    return any((e.get("endpoint") or "").startswith(k) for k in KNOWN_NOISE)
+
+
+def failure_note(endpoint: str, status, code, sample: str = "") -> str:
+    if any((endpoint or "").startswith(k) for k in KNOWN_BROKEN):
+        return "known product defect (DateTime)"
+    if any((endpoint or "").startswith(k) for k in KNOWN_NOISE) and status == 409:
+        return "expected: already a member"
+    if (endpoint or "").startswith("POST /api/timetracking/entries") and status == 400 \
+            and "cannot exceed 24" in (sample or ""):
+        return "expected: 24h/day cap, repeated runs on one day"
+    return ""
+
+
+def overall_lat(events: list[dict]) -> tuple[int, int]:
+    lat = [e["ms"] for e in events if e.get("ms") and not e.get("cold") and e.get("status")]
+    return int(pct(lat, 0.5)), int(pct(lat, 0.95))
+
+
+def status_mix(events: list[dict]) -> dict:
+    mix: dict = {}
+    for e in events:
+        key = str(e.get("status") or "network")
+        mix[key] = mix.get(key, 0) + 1
+    return dict(sorted(mix.items(), key=lambda kv: -kv[1]))
+
+
+def previous_run(state_dir: Path) -> dict | None:
+    live = [h for h in read_history(state_dir) if h.get("mode") == "live" and h.get("events")]
+    return live[-1] if live else None
+
+
+def ramp_plan(state_dir: Path, rows_now: int | None) -> dict:
+    """Load grows with the data and backs off when the app looks unavailable."""
+    live = [h for h in read_history(state_dir) if h.get("mode") == "live" and h.get("events")]
+    base_rows = None
+    for h in live:
+        c = h.get("row_counts") or {}
+        if c:
+            base_rows = sum(c.values())
+            break
+    plan = {"base_requests": RAMP_BASE_REQUESTS, "requests": RAMP_BASE_REQUESTS,
+            "rows_now": rows_now, "baseline_rows": base_rows, "factor": 1.0,
+            "backoff": 1.0, "capped": ""}
+    if rows_now and base_rows:
+        plan["factor"] = round(rows_now / base_rows, 3)
+        plan["requests"] = int(round(RAMP_BASE_REQUESTS * plan["factor"]))
+    if plan["requests"] > RAMP_MAX_REQUESTS:
+        plan["requests"] = RAMP_MAX_REQUESTS
+        plan["capped"] = f"capped at {RAMP_MAX_REQUESTS}"
+    plan["requests"] = max(RAMP_BASE_REQUESTS, plan["requests"])
+    halves = 0
+    for h in live[-2:]:
+        ev = h.get("events") or []
+        if not ev:
+            continue
+        avail = sum(1 for e in ev if e.get("status") in AVAIL_STATUSES)
+        any_err = sum(1 for e in ev if e.get("error"))
+        if avail / len(ev) >= RAMP_AVAIL_LIMIT or any_err / len(ev) >= RAMP_ANY_LIMIT:
+            halves += 1
+    if halves:
+        plan["backoff"] = round(0.5 ** halves, 3)
+        plan["requests"] = max(RAMP_MIN_REQUESTS, int(plan["requests"] * plan["backoff"]))
+    plan["rule"] = (
+        f"{RAMP_BASE_REQUESTS} requests per run at the baseline row count "
+        f"({base_rows if base_rows else 'n/a'} rows), scaled linearly with the row count "
+        f"(x{plan['factor']:.2f} now = {plan['requests']} requests), capped at {RAMP_MAX_REQUESTS}; "
+        f"halved for each of the last two runs that hit >= {RAMP_AVAIL_LIMIT*100:.0f}% "
+        f"429/502/503/504/network or >= {RAMP_ANY_LIMIT*100:.0f}% errors "
+        f"(backoff x{plan['backoff']:.2f}, floor {RAMP_MIN_REQUESTS}).")
+    return plan
+
+
+def run_report_markdown(info: dict, counts: dict | None = None,
+                        prev: dict | None = None, plan: dict | None = None) -> str:
+    events = info.get("events") or []
+    modules = module_totals(events)
+    lat = stats_for(events)
+    prev_events = (prev or {}).get("events") or []
+    prev_lat = stats_for(prev_events)
+    p50, p95 = overall_lat(events)
+    pp50, pp95 = overall_lat(prev_events) if prev_events else (0, 0)
+    errs = sum(1 for e in events if e.get("error"))
+    rate = errs / len(events) if events else 0.0
+    prev_rate = (sum(1 for e in prev_events if e.get("error")) / len(prev_events)) if prev_events else None
+    started = (info.get("started_at") or "")[:19].replace("T", " ")
+    lines = [f"# SIM run {run_id_of(info)}", "",
+             f"- started: {started}Z",
+             f"- finished: {(info.get('finished_at') or '')[:19].replace('T', ' ')}Z",
+             f"- mode: {info.get('mode')} - companies: {', '.join(info.get('scenarios') or [])}",
+             f"- requests: {len(events)} ({sum(1 for e in events if e.get('write'))} writes), "
+             f"errors: {errs} ({rate*100:.1f}%)",
+             f"- episodes: {info.get('mix_episodes', 0)} mixed + {info.get('episodes', 0)} random, "
+             f"request budget {info.get('budget', '-')} at load weight {info.get('weight', '-')}",
+             f"- latency across the run: p50 {p50}ms, p95 {p95}ms"
+             + (f" (previous run p50 {pp50}ms, p95 {pp95}ms)" if prev_events else " (first run)")]
+    if info.get("fatal"):
+        lines.append(f"- **run failed**: {info['fatal']}")
+    if info.get("skipped"):
+        lines.append(f"- skipped: {info['skipped']}")
+    if info.get("alert"):
+        lines.append(f"- **alert**: {info['alert']['reason']}")
+    lines.append("")
+    if plan:
+        lines.append("## Ramp rule")
+        lines.append("")
+        lines.append(plan["rule"])
+        lines.append("")
+    lines.append("## Modules exercised")
+    lines.append("")
+    lines.append("| module | requests | writes | errors |")
+    lines.append("|---|---|---|---|")
+    for mod, m in modules.items():
+        lines.append(f"| {mod} | {m['requests']} | {m['writes']} | {m['errors']} |")
+    lines.append("")
+    lines.append("## Response time per endpoint (cold starts excluded)")
+    lines.append("")
+    lines.append("| endpoint | n | p50 | p95 | p99 | p95 vs previous run |")
+    lines.append("|---|---|---|---|---|---|")
+    for ep, s in sorted(lat.items(), key=lambda kv: -kv[1]["p95"])[:18]:
+        p = prev_lat.get(ep)
+        delta = f"x{s['p95'] / p['p95']:.2f}" if p and p["p95"] else "-"
+        lines.append(f"| `{ep}` | {s['n']} | {s['p50']} | {s['p95']} | {s['p99']} | {delta} |")
+    lines.append("")
+    lines.append("## Status mix")
+    lines.append("")
+    lines.append(" | ".join(f"{k}: {v}" for k, v in status_mix(events).items()) or "no requests")
+    lines.append("")
+    lines.append("## Failures")
+    lines.append("")
+    fails: dict = {}
+    for e in events:
+        if not e.get("error"):
+            continue
+        key = (e.get("endpoint"), e.get("status"), e.get("error_code"))
+        slot = fails.setdefault(key, {"count": 0, "sample": (e.get("response") or "")[:160]})
+        slot["count"] += 1
+    if fails:
+        lines.append("| endpoint | status | code | count | note | sample |")
+        lines.append("|---|---|---|---|---|---|")
+        for (ep, status, code), v in sorted(fails.items(), key=lambda kv: -kv[1]["count"]):
+            sample = (v["sample"] or "").replace("|", "/").replace(chr(10), " ")
+            lines.append(f"| `{ep}` | {status} | {code or ''} | {v['count']} | "
+                         f"{failure_note(ep, status, code, sample)} | {sample} |")
+    else:
+        lines.append("No failed requests in this run.")
+    lines.append("")
+    lines.append("## Rows in the test database (at run start)")
+    lines.append("")
+    if counts:
+        prev_counts = (prev or {}).get("row_counts") or {}
+        lines.append("| table | rows | change since previous run |")
+        lines.append("|---|---|---|")
+        for mod, n in counts.items():
+            base = prev_counts.get(mod)
+            change = f"{n - base:+d}" if isinstance(base, int) else "-"
+            lines.append(f"| {mod} | {n} | {change} |")
+        lines.append("")
+        lines.append(f"Total: {sum(counts.values())} rows. Retention is off on purpose: the data "
+                     "is meant to accumulate so latency can be read against size.")
+    else:
+        lines.append("Row counts unavailable for this run (no database credentials and the "
+                     "list endpoints returned no total).")
+    lines.append("")
+    lines.append("## Host limits")
+    lines.append("")
+    lines.append(HOST_NOTE)
+    lines.append("")
+    return "\n".join(lines)
+
+
+def run_alert(state_dir: Path, info: dict) -> dict | None:
+    """Narrow on purpose: a run that broke, the host throttling us, an endpoint that
+    used to pass now failing, or a broad collapse. The two known DateTime 500s and
+    the duplicate-member 409 never fire it; they go in the report and the daily rollup."""
+    if info.get("fatal"):
+        return {"level": "error", "reason": f"run failed: {str(info['fatal'])[:200]}"}
+    if info.get("skipped"):
+        return None
+    events = info.get("events") or []
+    if not events:
+        return {"level": "error", "reason": "run recorded no requests at all"}
+    avail = [e for e in events if e.get("status") in AVAIL_STATUSES]
+    if avail:
+        codes: dict = {}
+        for e in avail:
+            k = str(e.get("status") or "network")
+            codes[k] = codes.get(k, 0) + 1
+        return {"level": "error",
+                "reason": "host availability failures: "
+                          + ", ".join(f"{k} x{v}" for k, v in codes.items())}
+    passed_before: set = set()
+    failed_before: set = set()
+    for h in read_history(state_dir):
+        if h.get("mode") != "live":
+            continue
+        for e in h.get("events") or []:
+            ep = e.get("endpoint")
+            if not ep or is_known_broken(e) or is_known_noise(e):
+                continue
+            (failed_before if e.get("error") else passed_before).add(ep)
+    new_fail: dict = {}
+    for e in events:
+        ep = e.get("endpoint")
+        if not e.get("error") or not ep or is_known_broken(e) or is_known_noise(e):
+            continue
+        if ep in passed_before and ep not in failed_before:
+            new_fail[ep] = new_fail.get(ep, 0) + 1
+    if new_fail:
+        return {"level": "warn",
+                "reason": "endpoint failing that used to pass: "
+                          + ", ".join(f"{k} x{v}" for k, v in new_fail.items())}
+    errs = sum(1 for e in events if e.get("error"))
+    if events and errs / len(events) >= ALERT_RATE:
+        return {"level": "warn",
+                "reason": f"{errs} of {len(events)} requests failed ({errs / len(events) * 100:.0f}%)"}
+    return None
+
+
+def notify_slack(text: str) -> str:
+    hook = os.environ.get("SLACK_WEBHOOK_URL")
+    if not hook:
+        return "no webhook"
+    req = urllib.request.Request(hook, data=json.dumps({"text": text}).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return f"HTTP {r.status}"
+    except Exception as e:  # noqa: BLE001
+        return type(e).__name__
+
+
+def notion_append(title: str, md: str) -> dict:
+    """Append one run to the shared Notion page, when a token is configured."""
+    token = os.environ.get("NOTION_TOKEN")
+    page = os.environ.get("NOTION_PAGE_ID")
+    if not (token and page):
+        return {"skipped": "NOTION_TOKEN or NOTION_PAGE_ID not set"}
+    blocks = [{"object": "block", "type": "heading_3",
+               "heading_3": {"rich_text": [{"type": "text", "text": {"content": title[:200]}}]}}]
+    body = md[:36000]
+    for i in range(0, len(body), 1800):
+        blocks.append({"object": "block", "type": "paragraph",
+                       "paragraph": {"rich_text": [{"type": "text",
+                                                    "text": {"content": body[i:i + 1800]}}]}})
+    req = urllib.request.Request(
+        f"https://api.notion.com/v1/blocks/{page}/children",
+        data=json.dumps({"children": blocks[:95]}).encode(),
+        headers={"Authorization": f"Bearer {token}", "Notion-Version": "2022-06-28",
+                 "Content-Type": "application/json"}, method="PATCH")
+    try:
+        with urllib.request.urlopen(req, timeout=45) as r:
+            return {"status": r.status}
+    except urllib.error.HTTPError as e:
+        return {"status": e.code, "error": e.read().decode("utf-8", "replace")[:200]}
+    except Exception as e:  # noqa: BLE001
+        return {"error": type(e).__name__}
 
 
 def deliver(subject: str, body_md: str) -> dict:
@@ -2207,7 +3364,21 @@ def deliver(subject: str, body_md: str) -> dict:
 
 
 def mode_report(state_dir: Path, args) -> dict:
-    rep = build_report(state_dir, args.hours)
+    # row counts come from the database when credentials are present, so the
+    # report says how much data the runs are leaving behind
+    names: list[str] = []
+    try:
+        files = args.scenario or sorted(str(p) for p in Path("scenarios").glob("*.json"))
+        names = [sc.get("company", "") for sc in load_scenarios(files)]
+    except (OSError, ValueError):
+        names = []
+    ids = agency_ids_by_name(names)
+    counts = db_row_counts(list(ids.values()))
+    growth: dict = {}
+    if counts:
+        write_counts(state_dir, {"at": datetime.now(UTC).isoformat(), "counts": counts})
+        growth = growth_since(read_counts(state_dir))
+    rep = build_report(state_dir, args.hours, counts=counts, growth=growth)
     md = report_markdown(rep)
     rep["delivery"] = deliver(f"AgencyOS SIM daily report - {rep['error_rate']*100:.1f}% errors", md)
     if args.print_markdown:
@@ -2236,12 +3407,22 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--rounds", type=int, default=2, help="probe mode: rounds over the read list")
     ap.add_argument("--hours", type=int, default=24, help="report window")
     ap.add_argument("--force", action="store_true", help="run even in the overnight idle window")
+    ap.add_argument("--only-signup", action="store_true",
+                    help="seed mode: run only the signup story")
+    ap.add_argument("--only-cycle", action="store_true",
+                    help="seed mode: run only the permission grant/act/revoke cycle")
+    ap.add_argument("--no-notify", action="store_true",
+                    help="live mode: do not push a failed run to Slack")
+    ap.add_argument("--no-mix", action="store_true",
+                    help="live mode: one random story instead of every module")
     ap.add_argument("--no-stories", action="store_true",
                     help="live mode: skip the rotated story for this run")
     ap.add_argument("--print-markdown", action="store_true")
     ap.add_argument("--out", default="", help="write the run JSON here")
     args = ap.parse_args(argv)
 
+    global MIX_MODE
+    MIX_MODE = not args.no_mix
     args.workers = max(1, min(50, args.workers))
     state_dir = Path(args.state_dir)
 
@@ -2267,6 +3448,7 @@ def main(argv: list[str]) -> int:
         api.tokens.update(json.loads(Path(args.tokens_file).read_text(encoding="utf-8")))
     companies = [Company(api, sc, args.password) for sc in scenarios]
 
+    set_state_dir(args.state_dir)
     started = datetime.now(UTC).isoformat()
     info = {"mode": args.mode, "started_at": started, "scenarios": [s["company"] for s in scenarios]}
     try:
@@ -2299,6 +3481,31 @@ def main(argv: list[str]) -> int:
             encoding="utf-8")
     except OSError:
         pass
+    if args.mode == "live":
+        # one report per run: written next to the run JSON, appended to Notion,
+        # and pushed to Slack only when the run itself went wrong
+        prev = previous_run(state_dir)
+        info["run_report"] = run_report_markdown(info, info.get("row_counts"), prev,
+                                                 info.get("ramp"))
+        try:
+            Path("run-report.md").write_text(info["run_report"], encoding="utf-8")
+        except OSError:
+            pass
+        info["alert"] = run_alert(state_dir, info)
+        info["run_report"] = run_report_markdown(info, info.get("row_counts"), prev,
+                                                 info.get("ramp"))
+        try:
+            Path("run-report.md").write_text(info["run_report"], encoding="utf-8")
+        except OSError:
+            pass
+        info["notion"] = notion_append(f"SIM run {run_id_of(info)}", info["run_report"])
+        if info["alert"] and not args.no_notify:
+            lines = [f"*AgencyOS SIM run {run_id_of(info)} - {info['alert']['reason']}*"]
+            for e in info["events"]:
+                if e.get("error"):
+                    lines.append(f"`{e.get('endpoint')}` {e.get('status')} {e.get('error_code') or ''}"
+                                 f" {(e.get('response') or '')[:120]}")
+            info["slack"] = notify_slack("\n".join(lines[:12]))
     info["finished_at"] = datetime.now(UTC).isoformat()
 
     if args.mode in ("live", "probe", "seed"):
