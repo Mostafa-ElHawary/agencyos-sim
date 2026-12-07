@@ -328,10 +328,17 @@ def act_create_task(c: Company, p: dict, bag: dict, rng: random.Random):
         "description": f"{TAG} simulated task",
         "tags": TAG,
     }
+    # the assignee must be a project member or every later step on this task is a 403
+    if uid and bag.get("project"):
+        c.call(p["email"], "POST", f"/api/projects/{bag['project']}/members",
+               {"userId": uid, "role": "Contributor"}, write=True, label="add_member", soft=True)
     out = c.call(p["email"], "POST", "/api/tasks", body, write=True, label="create_task")
     bag["task"] = out["id"]
     bag["task_owner"] = assignee_email
     _task_cache.setdefault(c.name, {})[out["id"]] = out.get("status", "ToDo")
+    _task_owner.setdefault(c.name, {})[out["id"]] = assignee_email
+    if uid:
+        _task_assignee_id.setdefault(c.name, {})[out["id"]] = uid
     return out["id"]
 
 
@@ -345,7 +352,8 @@ def act_move_task(c: Company, p: dict, bag: dict, rng: random.Random):
         return None
     tid, current = picked
     status = NEXT_STATUS.get(current, "InProgress")
-    out = c.call(p["email"], "POST", f"/api/tasks/{tid}/status", {"status": status},
+    actor = _task_owner.get(c.name, {}).get(tid) or p["email"]
+    out = c.call(actor, "POST", f"/api/tasks/{tid}/status", {"status": status},
                  write=True, label="move_task", soft=True)
     _task_cache.setdefault(c.name, {})[tid] = status
     return out
@@ -356,7 +364,8 @@ def act_comment_task(c: Company, p: dict, bag: dict, rng: random.Random):
     tid = bag.get("task") or (picked[0] if picked else None)
     if not tid:
         return None
-    return c.call(p["email"], "POST", f"/api/tasks/{tid}/comments",
+    actor = _task_owner.get(c.name, {}).get(tid) or p["email"]
+    return c.call(actor, "POST", f"/api/tasks/{tid}/comments",
                   {"content": f"{TAG} update: {rng.choice(['draft ready', 'waiting on assets', 'revised per notes', 'sent to review'])}"},
                   write=True, label="comment_task")
 
@@ -366,15 +375,27 @@ def act_complete_task(c: Company, p: dict, bag: dict, rng: random.Random):
     tid = bag.get("task") or (picked[0] if picked else None)
     if not tid:
         return None
+    actor = _task_owner.get(c.name, {}).get(tid) or p["email"]
+    # Nobody approves their own submission: submit as the assignee, decide as a
+    # different persona that holds the review permission.
+    reviewer = None
+    for persona in c.personas:
+        email = persona.get("email")
+        if email and email != actor and c.can(email, ("tasks.review", "tasks.approve")):
+            reviewer = email
+            break
+    if not reviewer and c.personas[0].get("email") != actor:
+        reviewer = c.personas[0].get("email")   # the agency owner approves if nobody else can
     try:
-        c.call(p["email"], "POST", f"/api/tasks/{tid}/submit-review", {}, write=True,
+        c.call(actor, "POST", f"/api/tasks/{tid}/submit-review", {}, write=True,
                label="submit_review", soft=True)
-        c.call(p["email"], "POST", f"/api/tasks/{tid}/review/decision",
-               {"decision": "Approved", "comment": f"{TAG} ok"}, write=True,
-               label="review_decision", soft=True)
+        if reviewer:
+            c.call(reviewer, "POST", f"/api/tasks/{tid}/review/decision",
+                   {"decision": "Approved", "comment": f"{TAG} ok"}, write=True,
+                   label="review_decision", soft=True)
     except SimError:
         pass
-    out = c.call(p["email"], "POST", f"/api/tasks/{tid}/complete", {}, write=True,
+    out = c.call(actor, "POST", f"/api/tasks/{tid}/complete", {}, write=True,
                  label="complete_task", soft=True)
     _task_cache.setdefault(c.name, {})[tid] = "Done"
     return out
@@ -603,17 +624,33 @@ ACTIONS = {
 }
 
 _task_cache: dict[str, dict[str, str]] = {}     # company -> {task id: status}
+_task_owner: dict[str, dict[str, str]] = {}     # company -> {task id: assignee email}
+_task_assignee_id: dict[str, dict[str, str]] = {}  # company -> {task id: assignee userId}
 
 
-def _pick_task(c: Company, p: dict, rng: random.Random):
-    """Pick an open SIM task (never somebody else's real work)."""
+def _pick_task(c: Company, p: dict, rng: random.Random, own_only: bool = True):
+    """Pick an open SIM task this persona may act on.
+
+    The task API rejects a status move or a comment from anyone who is not the
+    assignee, so a random SIM task produces a 403 that says nothing about the
+    app. own_only restricts the pool to tasks assigned to this persona.
+    """
     key = c.name
     if not _task_cache.get(key):
         out = c.call(p["email"], "GET", "/api/tasks", label="read_tasks_for_pick") or {}
-        _task_cache[key] = {t["id"]: t.get("status", "ToDo") for t in out.get("tasks", [])
-                            if TAG in (t.get("tags") or "")
-                            and t.get("status") not in ("Done", "Cancelled")}
-    pool = _task_cache[key]
+        rows = [t for t in out.get("tasks", [])
+                if TAG in (t.get("tags") or "")
+                and t.get("status") not in ("Done", "Cancelled")]
+        _task_cache[key] = {t["id"]: t.get("status", "ToDo") for t in rows}
+        for t in rows:
+            aid = t.get("assigneeUserId") or ""
+            if aid:
+                _task_assignee_id.setdefault(key, {})[t["id"]] = aid
+    pool = dict(_task_cache[key])
+    if own_only:
+        uid = c.user_id(p["email"])
+        pool = {tid: st for tid, st in pool.items()
+                if (_task_assignee_id.get(key, {}).get(tid) or "") == uid}
     if not pool:
         return None
     tid = rng.choice(list(pool))
