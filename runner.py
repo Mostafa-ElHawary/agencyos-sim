@@ -229,6 +229,7 @@ class Company:
         self.clients: list[dict] = []
         self.members: dict[str, str] = {}      # email -> userId
         self._tokens: dict[str, str] = {}
+        self._perms: dict[str, set[str]] = {}   # email -> permissions from /api/identity/context
         self.agency: str | None = None
         self.ready = False
 
@@ -248,6 +249,20 @@ class Company:
         tok = self.api.login(email, self.password)
         self._tokens[email] = tok
         return tok
+
+    def perms_of(self, email: str) -> set[str]:
+        """The permissions the app actually grants this persona."""
+        if email not in self._perms:
+            ctx = self.api.request("GET", "/api/identity/context",
+                                   token=self.token(email), label="context") or {}
+            self._perms[email] = set(ctx.get("permissions") or [])
+        return self._perms[email]
+
+    def can(self, email: str, need: tuple[str, ...]) -> bool:
+        if not need:
+            return True
+        have = self.perms_of(email)
+        return any(n in have for n in need)
 
     def call(self, email: str, method: str, path: str, payload=None, *, write=False, label=None, soft=False):
         return self.api.request(method, path, token=self.token(email),
@@ -290,7 +305,7 @@ def act_create_project(c: Company, p: dict, bag: dict, rng: random.Random):
     bag["project"] = out["id"]
     bag["client"] = client["id"]
     # the people who will work on it must be project members before tasks are assigned
-    for email in [p["email"]] + list(p.get("with", [])):
+    for email in dict.fromkeys([p["email"]] + list(p.get("with", [])) + list(bag.get("_members") or [])):
         uid = c.user_id(email)
         if uid:
             c.call(p["email"], "POST", f"/api/projects/{out['id']}/members",
@@ -502,6 +517,41 @@ def act_create_lead(c: Company, p: dict, bag: dict, rng: random.Random):
     return out.get("id")
 
 
+# What each read needs, so a persona is never pointed at a page its role cannot open.
+READ_PERMS = {
+    "read_dashboard": ("__owner__",),
+    "read_invoices": ("finance.view",),
+    "read_reports": ("finance.view",),
+    "read_content": ("content.view",),
+    "read_approvals": ("content.view",),
+    "read_timesheet": ("timetracking.view",),
+    "read_clients": ("clients.view",),
+    "read_projects": ("projects.view",),
+    "read_tasks": ("tasks.view",),
+}
+
+
+# What each write needs, so every step runs as a persona that holds the permission.
+ACTION_PERMS = {
+    "create_project": ("projects.create",),
+    "create_task": ("tasks.create",),
+    "move_task": ("tasks.update",),
+    "comment_task": ("tasks.view",),
+    "complete_task": ("tasks.update",),
+    "log_time": ("timetracking.manage", "timetracking.view"),
+    "create_content": ("content.create",),
+    "submit_content": ("content.update",),
+    "approve_content": ("content.approve",),
+    "create_invoice": ("finance.create",),
+    "send_invoice": ("finance.update", "finance.create"),
+    "record_payment": ("finance.update", "finance.create"),
+    "create_expense": ("finance.create",),
+    "create_lead": ("clients.create",),
+    "read": (),
+}
+
+PERSONA_ORDER = ["owner", "gm", "pm", "am", "finance", "sales", "designer", "copy"]
+
 READS = {
     "read_dashboard": ("GET", "/api/dashboard/owner"),
     "read_tasks": ("GET", "/api/tasks"),
@@ -516,7 +566,13 @@ READS = {
 
 
 def act_read(c: Company, p: dict, bag: dict, rng: random.Random):
-    name = p.get("read") or rng.choice(list(READS))
+    allowed = [n for n in READS
+               if "__owner__" in READ_PERMS.get(n, ())
+               and "Owner" in (p.get("role") or "")
+               or c.can(p["email"], READ_PERMS.get(n, ()))]
+    if not allowed:
+        return None
+    name = p.get("read") if p.get("read") in allowed else rng.choice(allowed)
     method, path = READS[name]
     if name == "read_reports":
         if not c.clients:
@@ -591,14 +647,26 @@ def build_episode(c: Company, rng: random.Random) -> list[tuple[str, str]]:
     steps = [((k if k in personas else fallback), a) for k, a in steps]
     if rng.random() < 0.25:
         steps.append((rng.choice(list(personas)), "read"))
-    return steps
+    # Route every step to a persona the app actually lets do it. A step nobody can
+    # do is dropped instead of being sent as a guaranteed 403.
+    routed: list[tuple[str, str]] = []
+    for key, action in steps:
+        chosen = None
+        for cand in [key] + [k for k in PERSONA_ORDER if k != key]:
+            if cand in personas and c.can(personas[cand]["email"], ACTION_PERMS.get(action, ())):
+                chosen = cand
+                break
+        if chosen:
+            routed.append((chosen, action))
+    return routed
 
 
 def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> int:
     personas = {p["key"]: p for p in c.personas}
-    bag: dict = {}
+    steps = build_episode(c, rng)
+    bag: dict = {"_members": [personas[k]["email"] for k, _ in steps]}
     done = 0
-    for key, action in build_episode(c, rng):
+    for key, action in steps:
         if not REC.budget_left():
             break
         p = personas[key]
