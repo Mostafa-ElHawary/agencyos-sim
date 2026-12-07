@@ -140,6 +140,10 @@ def narrate(ev: dict) -> str:
     is_content = "/api/content" in ep
     is_task = "/api/tasks" in ep
     is_invoice = "/api/finance/invoices" in ep
+    if label == "permission_gap":
+        return f"note: {ev.get('detail') or ''}"
+    if label == "create_agency":
+        return f"{who} created the agency {obj or ''}".strip()
     if label.startswith("login:"):
         return f"{who} signed in"
     if label in ("context",):
@@ -246,6 +250,14 @@ def note_finding(text: str) -> None:
     with REC.lock:
         if text not in FINDINGS:
             FINDINGS.append(text)
+
+
+def note_permission_gap(text: str) -> None:
+    """A permission gap belongs in the narrative where it happened, not only in the
+    findings list: a step that had to be re-routed must not look like the app refused it."""
+    note_finding(text)
+    REC.add(endpoint="runner permission", status=0, ms=0, error=None, error_code="",
+            write=False, cold=False, label="permission_gap", detail=text)
 
 
 # ---------------------------------------------------------------------------
@@ -411,12 +423,29 @@ class Company:
                                 name=self.name_of(email), detail=detail)
 
     def refresh_members(self) -> None:
+        """Every person in the workspace, not just the first page.
+
+        The endpoint caps a page at 100 rows whatever pageSize asks for and answers
+        with totalCount, so a single call leaves everyone past row 100 without a
+        user id (which silently blocked stories that need a specific persona).
+        """
         owner = self.personas[0]["email"]
-        try:
-            tm = self.call(owner, "GET",
-                           f"/api/tenant/agencies/{self.agency}/team-members?page=1&pageSize=200",
-                           label="team_members") or {}
-            for m in (tm.get("members") or []):
+        page, seen, total = 1, 0, None
+        while page <= 40:
+            try:
+                tm = self.call(owner, "GET",
+                               f"/api/tenant/agencies/{self.agency}/team-members"
+                               f"?page={page}&pageSize=200",
+                               label="team_members") or {}
+            except SimError:
+                break
+            rows = tm.get("members") or []
+            if total is None:
+                try:
+                    total = int(tm.get("totalCount"))
+                except (TypeError, ValueError):
+                    total = None
+            for m in rows:
                 email = (m.get("email") or "").lower()
                 if not email:
                     continue
@@ -425,8 +454,12 @@ class Company:
                     self.member_names[email] = m["fullName"]
                 if m.get("roleName"):
                     self.member_roles[email] = m["roleName"]
-        except SimError:
-            pass
+            seen += len(rows)
+            if not rows or (total is not None and seen >= total) or len(rows) < 100:
+                break
+            page += 1
+        if total is not None and seen < total:
+            note_finding(f"{self.name}: read {seen} of {total} team members in {page} page(s)")
         rows = self.call(owner, "GET", "/api/mentions/members", label="members") or []
         for r in rows:
             self.members.setdefault(r.get("userName", ""), r.get("userId", ""))
@@ -794,6 +827,8 @@ def act_read(c: Company, p: dict, bag: dict, rng: random.Random):
                and "Owner" in (p.get("role") or "")
                or c.can(p["email"], READ_PERMS.get(n, ()))]
     if not allowed:
+        note_permission_gap(f"{p.get('key') or p['email']} holds no read permission here, "
+                            f"so no screen was opened as them")
         return None
     name = p.get("read") if p.get("read") in allowed else rng.choice(allowed)
     method, path = READS[name]
@@ -903,7 +938,14 @@ def build_episode(c: Company, rng: random.Random) -> list[tuple[str, str]]:
             if chosen != key:
                 note_finding(f"step '{action}' is authored for {key} but ran as {chosen}: "
                              f"{key} does not hold {', '.join(ACTION_PERMS.get(action, ()))}")
+                note_permission_gap(
+                    f"{key} cannot {action.replace('_', ' ')} here (no "
+                    f"{', '.join(ACTION_PERMS.get(action, ()))}); the step ran as {chosen}")
             routed.append((chosen, action))
+        else:
+            note_permission_gap(f"no persona in {c.name} holds "
+                                f"{', '.join(ACTION_PERMS.get(action, ()))}, so "
+                                f"{action.replace('_', ' ')} was skipped")
     return routed
 
 
@@ -1402,7 +1444,13 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
                           obj=f"SIM signup {stamp}")
         out["steps"].append({"step": "register", "agencyId": reg.get("agencyId") if isinstance(reg, dict) else None})
     except SimError as e:
-        out["blocked"].append(f"register: {e}")
+        msg = str(e)
+        if "429" in msg:
+            # The app limits owner signups to five per hour per IP. Reported, not retried.
+            out["blocked"].append("register: rate limited by the app (5 owner signups per hour "
+                                  "per IP); the signup leg cannot run again this hour")
+        else:
+            out["blocked"].append(f"register: {e}")
         return out
     try:
         tok = (api.request("POST", "/api/identity/auth/login",
@@ -1413,6 +1461,20 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
         return out
     if not tok:
         out["blocked"].append("register returned no usable login")
+        return out
+    # Registering an owner does not create a tenant: the agency and its workspace are a
+    # second call, and it needs country and timeZoneId (a "timezone" field is a 400).
+    try:
+        made = api.request("POST", "/api/tenant/agencies", token=tok,
+                           payload={"name": f"SIM {c.name.split()[0]} signup {stamp}",
+                                    "country": "EG", "timeZoneId": "Africa/Cairo",
+                                    "currency": c.currency},
+                           write=True, label="create_agency", actor=email, role="New owner",
+                           obj=f"SIM agency {stamp}") or {}
+        out["steps"].append({"step": "create agency",
+                             "agencyId": made.get("agencyId") or made.get("id")})
+    except SimError as e:
+        out["blocked"].append(f"create agency: {e}")
         return out
     try:
         ctx = api.request("GET", "/api/identity/context", token=tok, label="context",
