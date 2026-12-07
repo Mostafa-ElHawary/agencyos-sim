@@ -1,0 +1,1067 @@
+#!/usr/bin/env python3
+"""
+AgencyOS company-workflow simulation harness.
+
+One runner, one scenario file per company. The runner behaves like real companies
+using AgencyOS: it grows data (projects, tasks, content, invoices, time entries)
+and times the API as that data grows.
+
+Modes
+  seed    create a bounded slice of company data as fast as is safe
+  live    one burst of realistic activity (the 15-minute cron uses this)
+  probe   timed read scenarios only (dashboard, lists, reports)
+  reset   remove everything this harness created (tagged SIM)
+  report  build the daily report from stored history and deliver it
+
+Everything created is tagged SIM in the fields the API exposes (tags, notes,
+description, title prefix), so one reset removes all of it.
+
+Safety: free-tier test server (256 MB). Defaults are deliberately small:
+--workers 10, --max-requests 120 per burst, 1.2 s minimum spacing per worker.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+import re
+import statistics
+import sys
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+TAG = "SIM"
+MARK = "SIM-"            # title/name prefix used to recognise our rows
+CAIRO = ZoneInfo("Africa/Cairo")
+UTC = timezone.utc
+COLD_MS = 2500           # a first response slower than this means the site was asleep
+
+# ---------------------------------------------------------------------------
+# daily weight curve (Africa/Cairo). Peak 08:00-11:00, moderate afternoon,
+# near zero overnight. Scaled by how many companies the harness runs.
+# ---------------------------------------------------------------------------
+HOURLY_WEIGHT = {
+    0: 0.02, 1: 0.02, 2: 0.02, 3: 0.02, 4: 0.03, 5: 0.05,
+    6: 0.15, 7: 0.40,
+    8: 1.00, 9: 1.00, 10: 1.00, 11: 0.90,
+    12: 0.55,
+    13: 0.70, 14: 0.75, 15: 0.70, 16: 0.60,
+    17: 0.45, 18: 0.30, 19: 0.18, 20: 0.10, 21: 0.06,
+    22: 0.04, 23: 0.03,
+}
+IDLE_WEIGHT = 0.05       # below this the burst is skipped (overnight)
+
+
+def now_cairo() -> datetime:
+    return datetime.now(CAIRO)
+
+
+def weight_for(moment: datetime) -> float:
+    """Interpolate the curve at the given Cairo-local moment."""
+    h = moment.hour + moment.minute / 60.0
+    lo = int(h) % 24
+    hi = (lo + 1) % 24
+    frac = h - int(h)
+    return HOURLY_WEIGHT[lo] * (1 - frac) + HOURLY_WEIGHT[hi] * frac
+
+
+# ---------------------------------------------------------------------------
+# metrics
+# ---------------------------------------------------------------------------
+GUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+NUM_RE = re.compile(r"/(?:\d{2,})(?=/|$)")
+SECRET_RE = re.compile(r"(?i)(bearer\s+[A-Za-z0-9._\-]+|eyJ[A-Za-z0-9._\-]{10,}|gh[pousr]_[A-Za-z0-9]{10,}|xkeysib-[A-Za-z0-9\-]+)")
+
+
+def template_path(path: str) -> str:
+    p = path.split("?")[0]
+    p = GUID_RE.sub("{id}", p)
+    p = NUM_RE.sub("/{n}", p)
+    return p
+
+
+def scrub(text: str, limit: int = 240) -> str:
+    """Never let a token or a full body into a report."""
+    if not text:
+        return ""
+    t = SECRET_RE.sub("<redacted>", text)
+    t = re.sub(r"\s+", " ", t).strip()
+    return t[:limit]
+
+
+class Recorder:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.events: list[dict] = []
+        self.writes = 0
+        self.started = time.time()
+        self.max_requests = 10 ** 9
+
+    def add(self, **ev) -> None:
+        with self.lock:
+            ev["ts"] = datetime.now(UTC).isoformat()
+            ev.setdefault("cold", False)
+            self.events.append(ev)
+            if ev.get("write"):
+                self.writes += 1
+
+    def budget_left(self) -> bool:
+        with self.lock:
+            return len(self.events) < self.max_requests
+
+    def summary(self) -> dict:
+        with self.lock:
+            evs = list(self.events)
+        return {
+            "requests": len(evs),
+            "writes": sum(1 for e in evs if e.get("write")),
+            "errors": sum(1 for e in evs if e.get("error")),
+            "wall_seconds": round(time.time() - self.started, 1),
+            "events": evs,
+        }
+
+
+REC = Recorder()
+
+
+# ---------------------------------------------------------------------------
+# HTTP client
+# ---------------------------------------------------------------------------
+class Api:
+    def __init__(self, base_url: str, timeout: int = 90) -> None:
+        self.base = base_url.rstrip("/")
+        self.timeout = timeout
+        self.tokens: dict[str, str] = {}
+        self.agencies: dict[str, str] = {}
+        self.lock = threading.Lock()
+
+    def request(self, method: str, path: str, *, token=None, agency=None,
+                payload=None, label=None, write=False, cold=False, soft=False):
+        url = self.base + path
+        headers = {"Accept": "application/json"}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        if agency:
+            headers["X-Agency-Id"] = agency
+        data = None
+        if payload is not None:
+            data = json.dumps(payload).encode()
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        t0 = time.perf_counter()
+        status, body, err = 0, "", None
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                status = r.status
+                body = r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            status = e.code
+            body = e.read().decode("utf-8", "replace")
+            err = f"HTTP {e.code}"
+        except Exception as e:  # noqa: BLE001 - network/timeout
+            err = type(e).__name__
+        ms = int((time.perf_counter() - t0) * 1000)
+        parsed = None
+        if body:
+            try:
+                parsed = json.loads(body)
+            except ValueError:
+                parsed = None
+        if not err and status >= 400:
+            err = f"HTTP {status}"
+        code = ""
+        if isinstance(parsed, dict):
+            code = str(parsed.get("error") or parsed.get("title") or "")[:80]
+        if soft and err and status < 500:
+            err = None
+            code = "soft:" + code
+        REC.add(endpoint=f"{method} {template_path(path)}", status=status, ms=ms,
+                error=err, error_code=code, write=write, cold=cold,
+                label=label or "", response=scrub(body) if err else "")
+        if err:
+            raise SimError(f"{method} {path} -> {status} {code} {scrub(body, 160)}")
+        return parsed if parsed is not None else body
+
+    # -- auth ---------------------------------------------------------------
+    def login(self, email: str, password: str) -> str:
+        with self.lock:
+            if email in self.tokens:
+                return self.tokens[email]
+        out = self.request("POST", "/api/identity/auth/login",
+                           payload={"email": email, "password": password, "rememberMe": False},
+                           label=f"login:{email}")
+        tok = (out or {}).get("accessToken")
+        if not tok:
+            raise SimError(f"login failed for {email}: {scrub(json.dumps(out))}")
+        with self.lock:
+            self.tokens[email] = tok
+        return tok
+
+    def agency_of(self, token: str) -> str:
+        ctx = self.request("GET", "/api/identity/context", token=token, label="context")
+        return ctx["tenant"]["tenantId"]
+
+
+class SimError(RuntimeError):
+    pass
+
+
+# ---------------------------------------------------------------------------
+# company context
+# ---------------------------------------------------------------------------
+class Company:
+    def __init__(self, api: Api, scenario: dict, password: str) -> None:
+        self.api = api
+        self.sc = scenario
+        self.password = password
+        self.name = scenario["company"]
+        self.personas = scenario["personas"]
+        self.currency = scenario.get("currency", "EGP")
+        self.clients: list[dict] = []
+        self.members: dict[str, str] = {}      # email -> userId
+        self._tokens: dict[str, str] = {}
+        self.agency: str | None = None
+        self.ready = False
+
+    # -- setup --------------------------------------------------------------
+    def connect(self) -> None:
+        owner = self.personas[0]
+        tok = self.api.login(owner["email"], self.password)
+        self.agency = self.api.agency_of(tok)
+        self._tokens[owner["email"]] = tok
+        self.refresh_members()
+        self.refresh_clients()
+        self.ready = True
+
+    def token(self, email: str) -> str:
+        if email in self._tokens:
+            return self._tokens[email]
+        tok = self.api.login(email, self.password)
+        self._tokens[email] = tok
+        return tok
+
+    def call(self, email: str, method: str, path: str, payload=None, *, write=False, label=None, soft=False):
+        return self.api.request(method, path, token=self.token(email),
+                                agency=self.agency, payload=payload, write=write, label=label, soft=soft)
+
+    def refresh_members(self) -> None:
+        rows = self.call(self.personas[0]["email"], "GET", "/api/mentions/members", label="members") or []
+        self.members = {r.get("userName", ""): r.get("userId", "") for r in rows}
+
+    def refresh_clients(self) -> None:
+        out = self.call(self.personas[0]["email"], "GET", "/api/crm/clients", label="clients") or {}
+        self.clients = out.get("clients", [])
+
+    def user_id(self, email: str) -> str:
+        if email not in self.members:
+            self.refresh_members()
+        return self.members.get(email, "")
+
+
+# ---------------------------------------------------------------------------
+# actions -- every write carries the SIM tag
+# ---------------------------------------------------------------------------
+def act_create_project(c: Company, p: dict, bag: dict, rng: random.Random):
+    if not c.clients:
+        c.refresh_clients()
+    client = rng.choice(c.clients)
+    body = {
+        "name": f"{MARK}{c.name.split()[0]}-{rng.randint(1000, 9999)} retainer",
+        "clientAccountId": client["id"],
+        "type": rng.choice(["Retainer", "Campaign", "Project"]),
+        "priority": rng.choice(["Low", "Medium", "High"]),
+        "budget": rng.choice([15000, 25000, 40000, 60000]),
+        "currency": c.currency,
+        "startDate": datetime.now(UTC).isoformat(),
+        "endDate": (datetime.now(UTC) + timedelta(days=rng.choice([30, 45, 60]))).isoformat(),
+        "description": f"{TAG} simulated engagement",
+        "tags": TAG,
+    }
+    out = c.call(p["email"], "POST", "/api/projects", body, write=True, label="create_project")
+    bag["project"] = out["id"]
+    bag["client"] = client["id"]
+    # the people who will work on it must be project members before tasks are assigned
+    for email in [p["email"]] + list(p.get("with", [])):
+        uid = c.user_id(email)
+        if uid:
+            c.call(p["email"], "POST", f"/api/projects/{out['id']}/members",
+                   {"userId": uid, "role": "Contributor"}, write=True, label="add_member")
+    return out["id"]
+
+
+def act_create_task(c: Company, p: dict, bag: dict, rng: random.Random):
+    if "project" not in bag:
+        act_create_project(c, p, bag, rng)
+    assignee_email = p.get("assign") or p["email"]
+    uid = c.user_id(assignee_email)
+    body = {
+        "title": f"{MARK}{rng.choice(['design', 'copy', 'report', 'brief', 'shoot', 'edit'])} {rng.randint(100, 999)}",
+        "projectId": bag["project"],
+        "assigneeUserId": uid or None,
+        "priority": rng.choice(["Low", "Medium", "High", "Critical"]),
+        "dueDate": (datetime.now(UTC) + timedelta(days=rng.randint(1, 10))).isoformat(),
+        "estimatedHours": rng.choice([2, 3, 5, 8]),
+        "description": f"{TAG} simulated task",
+        "tags": TAG,
+    }
+    out = c.call(p["email"], "POST", "/api/tasks", body, write=True, label="create_task")
+    bag["task"] = out["id"]
+    bag["task_owner"] = assignee_email
+    _task_cache.setdefault(c.name, {})[out["id"]] = out.get("status", "ToDo")
+    return out["id"]
+
+
+NEXT_STATUS = {"Backlog": "InProgress", "ToDo": "InProgress", "InProgress": "Review",
+               "Review": "InProgress", "Approved": "Done", "Blocked": "InProgress"}
+
+
+def act_move_task(c: Company, p: dict, bag: dict, rng: random.Random):
+    picked = _pick_task(c, p, rng)
+    if not picked:
+        return None
+    tid, current = picked
+    status = NEXT_STATUS.get(current, "InProgress")
+    out = c.call(p["email"], "POST", f"/api/tasks/{tid}/status", {"status": status},
+                 write=True, label="move_task", soft=True)
+    _task_cache.setdefault(c.name, {})[tid] = status
+    return out
+
+
+def act_comment_task(c: Company, p: dict, bag: dict, rng: random.Random):
+    picked = _pick_task(c, p, rng)
+    tid = bag.get("task") or (picked[0] if picked else None)
+    if not tid:
+        return None
+    return c.call(p["email"], "POST", f"/api/tasks/{tid}/comments",
+                  {"content": f"{TAG} update: {rng.choice(['draft ready', 'waiting on assets', 'revised per notes', 'sent to review'])}"},
+                  write=True, label="comment_task")
+
+
+def act_complete_task(c: Company, p: dict, bag: dict, rng: random.Random):
+    picked = _pick_task(c, p, rng)
+    tid = bag.get("task") or (picked[0] if picked else None)
+    if not tid:
+        return None
+    try:
+        c.call(p["email"], "POST", f"/api/tasks/{tid}/submit-review", {}, write=True,
+               label="submit_review", soft=True)
+        c.call(p["email"], "POST", f"/api/tasks/{tid}/review/decision",
+               {"decision": "Approved", "comment": f"{TAG} ok"}, write=True,
+               label="review_decision", soft=True)
+    except SimError:
+        pass
+    out = c.call(p["email"], "POST", f"/api/tasks/{tid}/complete", {}, write=True,
+                 label="complete_task", soft=True)
+    _task_cache.setdefault(c.name, {})[tid] = "Done"
+    return out
+
+
+def act_log_time(c: Company, p: dict, bag: dict, rng: random.Random):
+    tid = bag.get("task")
+    owner = bag.get("task_owner") or p["email"]
+    if not tid:
+        picked = _pick_task(c, p, rng)
+        tid = picked[0] if picked else None
+    if not tid:
+        return None
+    body = {
+        "entryDate": datetime.now(UTC).isoformat(),
+        "hours": rng.choice([0.5, 1, 1.5, 2, 3]),
+        "entryType": rng.choice(["Billable", "NonBillable", "InternalWork"]),
+        "description": f"{TAG} time on simulated task",
+        "taskId": tid,
+        "projectId": bag.get("project"),
+    }
+    return c.call(owner, "POST", "/api/timetracking/entries", body, write=True, label="log_time")
+
+
+def act_create_content(c: Company, p: dict, bag: dict, rng: random.Random):
+    if "project" not in bag:
+        act_create_project(c, p, bag, rng)      # content must be linked to a project
+    if "client" not in bag:
+        if not c.clients:
+            c.refresh_clients()
+        bag["client"] = rng.choice(c.clients)["id"]
+    body = {
+        "title": f"{MARK}{rng.choice(['post', 'reel', 'carousel', 'story'])} {rng.randint(100, 999)}",
+        "description": f"{TAG} simulated content",
+        "type": rng.choice(["Post", "Carousel", "Story", "Reel", "Video"]),
+        "platform": rng.choice(["Facebook", "Instagram", "LinkedIn", "TikTok"]),
+        "clientId": bag["client"],
+        "projectId": bag.get("project"),
+        "dueDate": (datetime.now(UTC) + timedelta(days=rng.randint(1, 7))).isoformat(),
+    }
+    out = c.call(p["email"], "POST", "/api/content", body, write=True, label="create_content")
+    bag["content"] = out["id"]
+    return out["id"]
+
+
+def act_submit_content(c: Company, p: dict, bag: dict, rng: random.Random):
+    cid = bag.get("content")
+    if not cid:
+        return None
+    return c.call(p["email"], "POST", f"/api/content/{cid}/submit-review",
+                  {"step": "Creative Review", "comment": f"{TAG} ready for review"},
+                  write=True, label="submit_content")
+
+
+def act_approve_content(c: Company, p: dict, bag: dict, rng: random.Random):
+    queue = c.call(p["email"], "GET", "/api/content/approvals/queue", label="approval_queue") or []
+    me = c.user_id(p["email"])
+    mine = [a for a in queue if a.get("status") == "Pending"
+            and str(a.get("reviewerUserId") or "") != me]
+    if not mine:
+        return None
+    a = rng.choice(mine)
+    return c.call(p["email"], "POST",
+                  f"/api/content/{a['contentItemId']}/approvals/{a['id']}/decision",
+                  {"decision": "Approved", "comment": f"{TAG} approved"},
+                  write=True, label="approve_content", soft=True)
+
+
+def act_create_invoice(c: Company, p: dict, bag: dict, rng: random.Random):
+    if "client" not in bag:
+        if not c.clients:
+            c.refresh_clients()
+        bag["client"] = rng.choice(c.clients)["id"]
+    amount = rng.choice([2500, 5000, 7500, 12000])
+    body = {
+        "clientAccountId": bag["client"],
+        "projectId": bag.get("project"),
+        "taxRate": 14,
+        "currency": c.currency,
+        "issueDateUtc": datetime.now(UTC).isoformat(),
+        "dueDateUtc": (datetime.now(UTC) + timedelta(days=14)).isoformat(),
+        "notes": f"{TAG} simulated invoice",
+        "items": [{"description": f"{TAG} retainer", "quantity": 1, "unitPrice": amount}],
+    }
+    out = c.call(p["email"], "POST", "/api/finance/invoices", body, write=True, label="create_invoice")
+    bag["invoice"] = out["id"]
+    bag["invoice_total"] = out.get("total", amount)
+    return out["id"]
+
+
+def act_send_invoice(c: Company, p: dict, bag: dict, rng: random.Random):
+    iid = bag.get("invoice")
+    if not iid:
+        return None
+    return c.call(p["email"], "POST", f"/api/finance/invoices/{iid}/send", write=True, label="send_invoice")
+
+
+def act_record_payment(c: Company, p: dict, bag: dict, rng: random.Random):
+    iid = bag.get("invoice")
+    if not iid:
+        return None
+    body = {
+        "invoiceId": iid,
+        "amount": bag.get("invoice_total", 2500),
+        "method": "BankTransfer",
+        "reference": f"{TAG}-PAY-{rng.randint(1000, 9999)}",
+        "notes": f"{TAG} simulated payment",
+    }
+    return c.call(p["email"], "POST", "/api/finance/payments", body, write=True, label="record_payment")
+
+
+def act_create_expense(c: Company, p: dict, bag: dict, rng: random.Random):
+    body = {
+        "category": rng.choice(["Software", "Advertising", "Freelancers", "Office"]),
+        "projectId": bag.get("project"),
+        "vendor": f"{TAG} Vendor {rng.randint(10, 99)}",
+        "amount": rng.choice([120, 300, 750]),
+        "currency": c.currency,
+        "description": f"{TAG} simulated expense",
+        "expenseDateUtc": datetime.now(UTC).isoformat(),
+    }
+    return c.call(p["email"], "POST", "/api/finance/expenses", body, write=True, label="create_expense")
+
+
+def act_create_lead(c: Company, p: dict, bag: dict, rng: random.Random):
+    body = {
+        "companyName": f"{MARK}lead {rng.randint(1000, 9999)}",
+        "contactName": "SIM Contact",
+        "contactEmail": f"sim{rng.randint(1000, 9999)}@example.test",
+        "industry": "Retail",
+        "country": "EG",
+        "city": "Cairo",
+        "source": "Referral",
+        "priority": "Medium",
+        "estimatedValue": rng.choice([10000, 25000, 50000]),
+        "notes": f"{TAG} simulated lead",
+    }
+    out = c.call(p["email"], "POST", "/api/crm/leads", body, write=True, label="create_lead")
+    bag["lead"] = out.get("id")
+    return out.get("id")
+
+
+READS = {
+    "read_dashboard": ("GET", "/api/dashboard/owner"),
+    "read_tasks": ("GET", "/api/tasks"),
+    "read_projects": ("GET", "/api/projects"),
+    "read_clients": ("GET", "/api/crm/clients"),
+    "read_content": ("GET", "/api/content/kanban"),
+    "read_invoices": ("GET", "/api/finance/invoices"),
+    "read_timesheet": ("GET", "/api/timetracking/entries"),
+    "read_reports": ("GET", "/api/reports/monthly"),
+    "read_approvals": ("GET", "/api/content/approvals/queue"),
+}
+
+
+def act_read(c: Company, p: dict, bag: dict, rng: random.Random):
+    name = p.get("read") or rng.choice(list(READS))
+    method, path = READS[name]
+    if name == "read_reports":
+        if not c.clients:
+            c.refresh_clients()
+        client = rng.choice(c.clients)["id"]
+        today = now_cairo()
+        path = (f"/api/reports/monthly?clientId={client}"
+                f"&month={today.month}&year={today.year}")
+    return c.call(p["email"], method, path, label=name)
+
+
+ACTIONS = {
+    "create_project": act_create_project,
+    "create_task": act_create_task,
+    "move_task": act_move_task,
+    "comment_task": act_comment_task,
+    "complete_task": act_complete_task,
+    "log_time": act_log_time,
+    "create_content": act_create_content,
+    "submit_content": act_submit_content,
+    "approve_content": act_approve_content,
+    "create_invoice": act_create_invoice,
+    "send_invoice": act_send_invoice,
+    "record_payment": act_record_payment,
+    "create_expense": act_create_expense,
+    "create_lead": act_create_lead,
+    "read": act_read,
+}
+
+_task_cache: dict[str, dict[str, str]] = {}     # company -> {task id: status}
+
+
+def _pick_task(c: Company, p: dict, rng: random.Random):
+    """Pick an open SIM task (never somebody else's real work)."""
+    key = c.name
+    if not _task_cache.get(key):
+        out = c.call(p["email"], "GET", "/api/tasks", label="read_tasks_for_pick") or {}
+        _task_cache[key] = {t["id"]: t.get("status", "ToDo") for t in out.get("tasks", [])
+                            if TAG in (t.get("tags") or "")
+                            and t.get("status") not in ("Done", "Cancelled")}
+    pool = _task_cache[key]
+    if not pool:
+        return None
+    tid = rng.choice(list(pool))
+    return tid, pool[tid]
+
+
+# ---------------------------------------------------------------------------
+# episodes: one story, executed in order, by the right persona
+# ---------------------------------------------------------------------------
+def build_episode(c: Company, rng: random.Random) -> list[tuple[str, str]]:
+    """Return [(persona_key, action), ...] for one company story."""
+    personas = {p["key"]: p for p in c.personas}
+    flow = c.sc.get("flow") or ["delivery", "content", "finance"]
+    story = rng.choice(flow)
+    steps: list[tuple[str, str]] = []
+    if story == "delivery":
+        steps = [("pm", "create_project"), ("pm", "create_task"), ("designer", "move_task"),
+                 ("designer", "comment_task"), ("designer", "log_time"), ("pm", "complete_task"),
+                 ("am", "read")]
+    elif story == "content":
+        steps = [("am", "create_project"), ("am", "create_content"), ("copy", "submit_content"),
+                 ("owner", "approve_content"), ("am", "read")]
+    elif story == "finance":
+        steps = [("am", "create_invoice"), ("finance", "send_invoice"),
+                 ("finance", "record_payment"), ("finance", "read")]
+    elif story == "crm":
+        steps = [("sales", "create_lead"), ("am", "read"), ("owner", "read")]
+    elif story == "time":
+        steps = [("designer", "move_task"), ("designer", "log_time"), ("pm", "read")]
+    fallback = c.personas[0]["key"]
+    steps = [((k if k in personas else fallback), a) for k, a in steps]
+    if rng.random() < 0.25:
+        steps.append((rng.choice(list(personas)), "read"))
+    return steps
+
+
+def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> int:
+    personas = {p["key"]: p for p in c.personas}
+    bag: dict = {}
+    done = 0
+    for key, action in build_episode(c, rng):
+        if not REC.budget_left():
+            break
+        p = personas[key]
+        impl = ACTIONS[action]
+        try:
+            impl(c, p, bag, rng)
+            done += 1
+        except SimError:
+            pass          # recorded as a metric; a broken step must not kill the burst
+        except Exception:  # noqa: BLE001
+            REC.add(endpoint=f"runner {action}", status=0, ms=0, error="runner_exception",
+                    error_code="runner_exception", write=False, cold=False, label=action,
+                    response=scrub(traceback.format_exc(limit=1)))
+        time.sleep(rng.uniform(*think))
+    return done
+
+
+# ---------------------------------------------------------------------------
+# modes
+# ---------------------------------------------------------------------------
+def load_scenarios(paths: list[str]) -> list[dict]:
+    out = []
+    for p in paths:
+        with open(p, encoding="utf-8") as f:
+            out.append(json.load(f))
+    return out
+
+
+def warmup(api: Api) -> dict:
+    """One cheap request before measuring: detects the sleeping free-tier site."""
+    t0 = time.perf_counter()
+    status = 0
+    try:
+        with urllib.request.urlopen(api.base + "/api/public/approvals/ping", timeout=api.timeout) as r:
+            status = r.status
+    except urllib.error.HTTPError as e:
+        status = e.code
+    except Exception:  # noqa: BLE001
+        status = 0
+    ms = int((time.perf_counter() - t0) * 1000)
+    return {"status": status, "ms": ms, "cold": ms >= COLD_MS}
+
+
+def mode_live(api: Api, companies: list[Company], args) -> dict:
+    moment = now_cairo()
+    weight = weight_for(moment)
+    w = warmup(api)
+    info = {"mode": "live", "cairo_time": moment.isoformat(), "weight": round(weight, 3),
+            "warmup_ms": w["ms"], "cold_start": w["cold"]}
+    if weight < IDLE_WEIGHT and not args.force:
+        info["skipped"] = "overnight idle window"
+        return info
+    REC.max_requests = max(20, int(args.max_requests * weight))
+    workers = max(1, min(args.workers, int(round(args.workers * max(weight, 0.2)))))
+    info["workers"] = workers
+    info["budget"] = REC.max_requests
+    deadline = time.time() + args.duration
+    seeds = [(c, random.Random(random.random())) for c in companies]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = []
+        i = 0
+        while time.time() < deadline and REC.budget_left():
+            c, rng = seeds[i % len(seeds)]
+            futures.append(pool.submit(run_episode, c, rng, (args.min_interval, args.min_interval * 2)))
+            i += 1
+            time.sleep(max(0.05, args.min_interval / max(1, workers / 2)))
+        for f in futures:
+            try:
+                f.result()
+            except Exception:  # noqa: BLE001
+                pass
+    info["episodes"] = i
+    return info
+
+
+def mode_seed(api: Api, companies: list[Company], args) -> dict:
+    w = warmup(api)
+    REC.max_requests = args.cap
+    info = {"mode": "seed", "cap": args.cap, "warmup_ms": w["ms"], "cold_start": w["cold"]}
+    total = 0
+    for c in companies:
+        rng = random.Random(hash(c.name) & 0xFFFF)
+        while REC.budget_left():
+            done = run_episode(c, rng, (0.05, 0.2))
+            total += done
+            if done == 0:
+                break
+    info["episodes"] = total
+    return info
+
+
+def mode_probe(api: Api, companies: list[Company], args) -> dict:
+    w = warmup(api)
+    info = {"mode": "probe", "rounds": args.rounds, "warmup_ms": w["ms"], "cold_start": w["cold"]}
+    rng = random.Random(7)
+    for r in range(args.rounds):
+        for c in companies:
+            p = c.personas[0]
+            for name in READS:
+                act_read(c, p, {}, rng)
+                time.sleep(0.15)
+    return info
+
+
+def mode_reset(api: Api, companies: list[Company], args) -> dict:
+    report = {"mode": "reset", "companies": []}
+    for c in companies:
+        p = c.personas[0]
+        removed = {"tasks_archived": 0, "projects_archived": 0, "content_deleted": 0,
+                   "time_entries_deleted": 0, "invoices_cancelled": 0, "leads_deleted": 0,
+                   "clients_archived": 0, "errors": 0, "left_behind": []}
+        # tasks
+        out = c.call(p["email"], "GET", "/api/tasks", label="reset_tasks") or {}
+        for t in out.get("tasks", []):
+            if TAG in (t.get("tags") or ""):        # any status: finished work is still ours
+                try:
+                    c.call(p["email"], "POST", f"/api/tasks/{t['id']}/archive", write=True, label="reset_task")
+                    removed["tasks_archived"] += 1
+                except SimError:
+                    removed["errors"] += 1
+        # projects
+        out = c.call(p["email"], "GET", "/api/projects", label="reset_projects") or {}
+        for pr in out.get("projects", []):
+            if TAG in (pr.get("tags") or ""):
+                try:
+                    c.call(p["email"], "POST", f"/api/projects/{pr['id']}/archive", write=True, label="reset_project")
+                    removed["projects_archived"] += 1
+                except SimError:
+                    removed["errors"] += 1
+        # content
+        for board in (c.call(p["email"], "GET", "/api/content/kanban", label="reset_content") or []):
+            for item in board.get("items", []):
+                if str(item.get("title", "")).startswith(MARK):
+                    try:
+                        c.call(p["email"], "DELETE", f"/api/content/{item['id']}", write=True, label="reset_content")
+                        removed["content_deleted"] += 1
+                    except SimError:
+                        removed["errors"] += 1
+        # time entries
+        for e in (c.call(p["email"], "GET", "/api/timetracking/entries", label="reset_time") or []):
+            if TAG in str(e.get("description") or ""):
+                try:
+                    c.call(p["email"], "DELETE", f"/api/timetracking/entries/{e['id']}", write=True, label="reset_time")
+                    removed["time_entries_deleted"] += 1
+                except SimError:
+                    removed["errors"] += 1
+        # invoices
+        for inv in (c.call(p["email"], "GET", "/api/finance/invoices", label="reset_invoices") or []):
+            if TAG in str(inv.get("notes") or "") and inv.get("status") not in ("Cancelled", "Paid"):
+                try:
+                    c.call(p["email"], "POST", f"/api/finance/invoices/{inv['id']}/cancel",
+                           {"reason": f"{TAG} reset"}, write=True, label="reset_invoice", soft=True)
+                    removed["invoices_cancelled"] += 1
+                except SimError:
+                    removed["errors"] += 1
+        # leads
+        for lead in (c.call(p["email"], "GET", "/api/crm/leads", label="reset_leads") or {}).get("leads", []):
+            if str(lead.get("companyName", "")).startswith(MARK):
+                try:
+                    c.call(p["email"], "DELETE", f"/api/crm/leads/{lead['id']}", write=True, label="reset_lead")
+                    removed["leads_deleted"] += 1
+                except SimError:
+                    removed["errors"] += 1
+        removed["left_behind"] = ["expenses (no delete endpoint)",
+                                  "paid invoices (kept as financial history)",
+                                  "archived tasks/projects (soft-archived by the API)"]
+        report["companies"].append({"company": c.name, **removed})
+    return report
+
+
+# ---------------------------------------------------------------------------
+# history + report
+# ---------------------------------------------------------------------------
+HISTORY_MAX_LINES = 5000
+
+
+def append_history(state_dir: Path, entry: dict) -> None:
+    state_dir.mkdir(parents=True, exist_ok=True)
+    path = state_dir / "history.jsonl"
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\n")
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if len(lines) > HISTORY_MAX_LINES:
+        path.write_text("\n".join(lines[-HISTORY_MAX_LINES:]) + "\n", encoding="utf-8")
+
+
+def read_history(state_dir: Path) -> list[dict]:
+    path = state_dir / "history.jsonl"
+    if not path.exists():
+        return []
+    out = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    continue
+    return out
+
+
+def pct(values: list[float], q: float) -> float:
+    if not values:
+        return 0.0
+    s = sorted(values)
+    k = max(0, min(len(s) - 1, int(round((len(s) - 1) * q))))
+    return s[k]
+
+
+def stats_for(events: list[dict]) -> dict:
+    by: dict[str, list[dict]] = {}
+    for e in events:
+        by.setdefault(e["endpoint"], []).append(e)
+    out = {}
+    for ep, evs in by.items():
+        warm = [e for e in evs if not e.get("cold")]
+        lat = [e["ms"] for e in warm if e.get("status")]
+        errs = [e for e in evs if e.get("error")]
+        out[ep] = {
+            "n": len(evs),
+            "errors": len(errs),
+            "error_rate": round(len(errs) / len(evs), 3) if evs else 0.0,
+            "p50": int(pct(lat, 0.50)), "p95": int(pct(lat, 0.95)), "p99": int(pct(lat, 0.99)),
+            "max": int(max(lat)) if lat else 0,
+            "cold": sum(1 for e in evs if e.get("cold")),
+        }
+    return out
+
+
+def build_report(state_dir: Path, hours: int = 24) -> dict:
+    hist = read_history(state_dir)
+    now = datetime.now(UTC)
+    win_start = now - timedelta(hours=hours)
+    prev_start = win_start - timedelta(hours=hours)
+    cur, prev = [], []
+    cold_starts = 0
+    for entry in hist:
+        ts = datetime.fromisoformat(entry["started_at"])
+        if ts >= win_start:
+            cur.extend(entry.get("events", []))
+            cold_starts += 1 if entry.get("cold_start") else 0
+        elif ts >= prev_start:
+            prev.extend(entry.get("events", []))
+    cur_stats = stats_for(cur)
+    prev_stats = stats_for(prev)
+    deltas = {}
+    for ep, s in cur_stats.items():
+        p = prev_stats.get(ep)
+        if p and p["p95"]:
+            deltas[ep] = round(s["p95"] / p["p95"], 2)
+    # new error fingerprints vs everything older than the window
+    old_errors = set()
+    for entry in hist:
+        ts = datetime.fromisoformat(entry["started_at"])
+        if ts < win_start:
+            for e in entry.get("events", []):
+                if e.get("error"):
+                    old_errors.add((e["endpoint"], e.get("status"), e.get("error_code")))
+    new_errors = {}
+    for e in cur:
+        if not e.get("error"):
+            continue
+        key = (e["endpoint"], e.get("status"), e.get("error_code"))
+        if key in old_errors:
+            continue
+        k = f"{key[0]} | {key[1]} | {key[2]}"
+        slot = new_errors.setdefault(k, {"count": 0, "sample": e.get("response", "")})
+        slot["count"] += 1
+    slow = sorted(((ep, s) for ep, s in cur_stats.items() if s["n"] >= 5),
+                  key=lambda kv: kv[1]["p95"], reverse=True)[:10]
+    alerts = []
+    for ep, ratio in deltas.items():
+        if ratio >= 2.0 and cur_stats[ep]["n"] >= 10:
+            alerts.append(f"p95 doubled: {ep} {prev_stats[ep]['p95']}ms -> {cur_stats[ep]['p95']}ms (x{ratio})")
+    for k, v in new_errors.items():
+        alerts.append(f"new error: {k} (x{v['count']})")
+    return {
+        "generated_at": now.isoformat(),
+        "window_hours": hours,
+        "bursts": sum(1 for e in hist if datetime.fromisoformat(e["started_at"]) >= win_start),
+        "requests": len(cur),
+        "writes": sum(1 for e in cur if e.get("write")),
+        "error_rate": round(sum(1 for e in cur if e.get("error")) / len(cur), 3) if cur else 0.0,
+        "cold_starts": cold_starts,
+        "endpoints": cur_stats,
+        "previous": prev_stats,
+        "deltas": deltas,
+        "top10_slowest": [{"endpoint": ep, **s} for ep, s in slow],
+        "new_errors": new_errors,
+        "alerts": alerts,
+    }
+
+
+def report_markdown(rep: dict) -> str:
+    lines = [f"# AgencyOS simulation report - {rep['generated_at'][:16]}Z", ""]
+    lines.append(f"Window: last {rep['window_hours']}h - {rep['bursts']} bursts, "
+                 f"{rep['requests']} requests ({rep['writes']} writes), "
+                 f"error rate {rep['error_rate']*100:.1f}%, cold starts {rep['cold_starts']}")
+    lines.append("")
+    if rep["alerts"]:
+        lines.append("## Alerts")
+        lines += [f"- {a}" for a in rep["alerts"]]
+        lines.append("")
+    lines.append("## Endpoints (cold starts excluded)")
+    lines.append("")
+    lines.append("| endpoint | n | err% | p50 | p95 | p99 | vs prev day |")
+    lines.append("|---|---|---|---|---|---|---|")
+    for ep, s in sorted(rep["endpoints"].items(), key=lambda kv: kv[1]["p95"], reverse=True)[:20]:
+        d = rep["deltas"].get(ep)
+        lines.append(f"| `{ep}` | {s['n']} | {s['error_rate']*100:.1f}% | {s['p50']} | {s['p95']} | {s['p99']} | "
+                     f"{'x%.2f' % d if d else '-'} |")
+    lines.append("")
+    lines.append("## Top 10 slowest (p95)")
+    lines += [f"- `{t['endpoint']}` p95 {t['p95']}ms (n={t['n']})" for t in rep["top10_slowest"]]
+    if rep["new_errors"]:
+        lines.append("")
+        lines.append("## New errors")
+        for k, v in rep["new_errors"].items():
+            lines.append(f"- {k} x{v['count']}: {v['sample']}")
+    return "\n".join(lines)
+
+
+def deliver(subject: str, body_md: str) -> dict:
+    """Deliver the report without adding a paid service: Brevo email (his own
+    free account), optional Slack webhook, and the Actions run summary."""
+    result = {"email": None, "slack": None, "summary": False}
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write(body_md + "\n")
+        result["summary"] = True
+    key = os.environ.get("BREVO_API_KEY")
+    to = os.environ.get("REPORTS_EMAIL")
+    sender = os.environ.get("REPORTS_SENDER", to or "")
+    if key and to and sender:
+        payload = {"sender": {"email": sender, "name": "AgencyOS SIM"},
+                   "to": [{"email": to}],
+                   "subject": subject,
+                   "textContent": body_md}
+        req = urllib.request.Request("https://api.brevo.com/v3/smtp/email",
+                                     data=json.dumps(payload).encode(),
+                                     headers={"api-key": key, "Content-Type": "application/json",
+                                              "Accept": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=45) as r:
+                result["email"] = r.status
+        except urllib.error.HTTPError as e:
+            result["email"] = f"HTTP {e.code}"
+        except Exception as e:  # noqa: BLE001
+            result["email"] = type(e).__name__
+    hook = os.environ.get("SLACK_WEBHOOK_URL")
+    if hook:
+        req = urllib.request.Request(hook, data=json.dumps({"text": f"*{subject}*\n{body_md[:3000]}"}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                result["slack"] = r.status
+        except Exception as e:  # noqa: BLE001
+            result["slack"] = type(e).__name__
+    return result
+
+
+def mode_report(state_dir: Path, args) -> dict:
+    rep = build_report(state_dir, args.hours)
+    md = report_markdown(rep)
+    rep["delivery"] = deliver(f"AgencyOS SIM daily report - {rep['error_rate']*100:.1f}% errors", md)
+    if args.print_markdown:
+        print(md)
+    return rep
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description="AgencyOS company-workflow simulation harness")
+    ap.add_argument("--mode", required=True, choices=["seed", "live", "probe", "reset", "report"])
+    ap.add_argument("--scenario", action="append", default=[], help="scenario file (repeatable)")
+    ap.add_argument("--all-scenarios", action="store_true", help="run every file in scenarios/")
+    ap.add_argument("--base-url", default=os.environ.get("SIM_BASE_URL", ""))
+    ap.add_argument("--password", default=os.environ.get("SIM_PASSWORD", ""))
+    ap.add_argument("--tokens-file", default=os.environ.get("SIM_TOKENS_FILE", ""),
+                    help="local runs only: JSON map email->access token, bypasses login")
+    ap.add_argument("--state-dir", default="state")
+    ap.add_argument("--workers", type=int, default=10, help="parallel workers (10..50)")
+    ap.add_argument("--duration", type=int, default=300, help="burst length in seconds")
+    ap.add_argument("--max-requests", type=int, default=120, help="request budget per burst")
+    ap.add_argument("--min-interval", type=float, default=1.2, help="seconds between requests per worker")
+    ap.add_argument("--cap", type=int, default=40, help="seed mode: total request budget")
+    ap.add_argument("--rounds", type=int, default=2, help="probe mode: rounds over the read list")
+    ap.add_argument("--hours", type=int, default=24, help="report window")
+    ap.add_argument("--force", action="store_true", help="run even in the overnight idle window")
+    ap.add_argument("--print-markdown", action="store_true")
+    ap.add_argument("--out", default="", help="write the run JSON here")
+    args = ap.parse_args(argv)
+
+    args.workers = max(1, min(50, args.workers))
+    state_dir = Path(args.state_dir)
+
+    if args.mode == "report":
+        rep = mode_report(state_dir, args)
+        if args.out:
+            Path(args.out).write_text(json.dumps(rep, indent=2), encoding="utf-8")
+        return 0
+
+    if not args.base_url:
+        print("SIM_BASE_URL is not set", file=sys.stderr)
+        return 2
+    if not args.password and not args.tokens_file:
+        print("SIM_PASSWORD is not set", file=sys.stderr)
+        return 2
+
+    files = args.scenario
+    if args.all_scenarios or not files:
+        files = sorted(str(p) for p in Path("scenarios").glob("*.json"))
+    scenarios = load_scenarios(files)
+    api = Api(args.base_url)
+    if args.tokens_file:
+        api.tokens.update(json.loads(Path(args.tokens_file).read_text(encoding="utf-8")))
+    companies = [Company(api, sc, args.password) for sc in scenarios]
+
+    started = datetime.now(UTC).isoformat()
+    info = {"mode": args.mode, "started_at": started, "scenarios": [s["company"] for s in scenarios]}
+    try:
+        for c in companies:
+            c.connect()
+        if args.mode == "live":
+            info.update(mode_live(api, companies, args))
+        elif args.mode == "seed":
+            info.update(mode_seed(api, companies, args))
+        elif args.mode == "probe":
+            info.update(mode_probe(api, companies, args))
+        elif args.mode == "reset":
+            info.update(mode_reset(api, companies, args))
+    except SimError as e:
+        info["fatal"] = str(e)
+        print(f"sim error: {e}", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001
+        info["fatal"] = f"{type(e).__name__}: {e}"
+        traceback.print_exc()
+
+    summ = REC.summary()
+    info["summary"] = {k: v for k, v in summ.items() if k != "events"}
+    info["events"] = summ["events"]
+    info["finished_at"] = datetime.now(UTC).isoformat()
+
+    if args.mode in ("live", "probe", "seed"):
+        append_history(state_dir, info)
+
+    # instant alert: a new error, or a p95 that doubled against the stored baseline
+    if args.mode in ("live", "probe") and not info.get("fatal"):
+        rep = build_report(state_dir, 24)
+        if rep["alerts"]:
+            deliver("AgencyOS SIM alert", report_markdown(rep))
+
+    if args.out:
+        Path(args.out).write_text(json.dumps(info, indent=2), encoding="utf-8")
+    print(json.dumps(info["summary"]))
+    if info.get("fatal"):
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
