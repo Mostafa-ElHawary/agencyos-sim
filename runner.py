@@ -1656,6 +1656,240 @@ def story_hr_window(c: Company, rng: random.Random) -> dict:
                                        title="HR visibility for a period, then removed")
 
 
+# ---------------------------------------------------------------------------
+# permission cycle -- every permission the workflow needs, granted by the owner
+# to the persona that lacks it, used by that persona, revoked, refusal proved
+# ---------------------------------------------------------------------------
+# The workflow model is: the owner grants a permission for a task, the person
+# does the work, the owner takes it back. Nothing here falls back to the owner
+# for the work itself; the owner only ever sets and clears the override.
+PERMISSION_CYCLE = (
+    ("content.create", ("am", "copy", "designer", "pm"), "POST", "/api/content", "content"),
+    ("content.update", ("am", "copy", "designer", "pm"),
+     "PUT", "/api/content/{content}", "content_update"),
+    ("projects.create", ("am", "pm", "ops", "gm"), "POST", "/api/projects", "project"),
+    ("finance.create", ("am", "finance", "ops", "gm", "pm"), "POST", "/api/finance/invoices", "invoice"),
+    ("finance.view", ("am", "finance", "ops", "gm"), "GET", "/api/finance/invoices", None),
+    ("clients.create", ("sales", "am", "ops", "gm", "pm"), "POST", "/api/crm/leads", "lead"),
+    ("clients.view", ("sales", "am", "ops", "gm", "pm"), "GET", "/api/crm/clients", None),
+    ("hr.view", ("pm", "ops", "gm", "am"), "GET", "/api/hr/employees", None),
+)
+# A permission gate is open when the request reached the handler, whatever the
+# handler then made of it. 400/409/422/500 all mean the caller was allowed in.
+GATE_OPEN_EXTRA = (400, 409, 422, 500)
+GATE_CLOSED = (401, 403)
+GATE_INCONCLUSIVE = (0, 404, 405)
+
+
+
+def _cycle_target(c: Company, prefer: tuple[str, ...], key: str) -> tuple[str, str]:
+    """The person the owner elevates: the first preferred job role in this
+    scenario that does not already hold the permission, else the first one."""
+    owner = c.personas[0]["email"]
+    by_key = {p.get("key"): p["email"] for p in c.personas if p.get("email")}
+    order = list(dict.fromkeys(list(prefer) + [p.get("key") for p in c.personas]))
+    candidates = [(k, by_key[k]) for k in order if k and k in by_key and by_key[k] != owner]
+    for k, email in candidates:
+        if key not in c.perms_of(email):
+            return email, k
+    return (candidates[0][1], candidates[0][0]) if candidates else ("", "")
+
+
+def _gate(c: Company, email: str, method: str, path: str, payload, label: str) -> tuple[int, str]:
+    """The HTTP status the app answered this persona with, refusal body kept."""
+    try:
+        c.call(email, method, path, payload, write=(method != "GET"), label=label)
+        return 200, "ok"
+    except SimError as e:
+        m = re.search(r"-> (\d{3})", str(e))
+        return (int(m.group(1)) if m else 0), str(e)[:220]
+
+
+def _ids_in(payload, want_status: tuple[str, ...] = ()) -> list[str]:
+    """Every id under a board/list response, preferring items in the wanted state."""
+    plain, wanted = [], []
+    stack = [payload]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            if node.get("id"):
+                st = str(node.get("status") or node.get("state") or "")
+                (wanted if st in want_status else plain).append(str(node["id"]))
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return list(dict.fromkeys(wanted + plain))
+
+
+def _cycle_context(c: Company, owner: str) -> tuple[str | None, str | None]:
+    """A project and the client that project itself belongs to."""
+    try:
+        rows = _rows(c.call(owner, "GET", "/api/projects", label="cycle_projects"),
+                     "projects", "items")
+    except SimError:
+        rows = []
+    for row in rows:
+        pid = str(row.get("id") or "")
+        if pid:
+            return pid, c.client_of_project(pid) or (str(row.get("clientAccountId") or "") or None)
+    if not c.clients:
+        try:
+            c.refresh_clients()
+        except SimError:
+            pass
+    return None, (c.clients[0]["id"] if c.clients else None)
+
+
+def _cycle_content(c: Company, owner: str) -> str | None:
+    """One content item the persona can be asked to submit for review."""
+    for path in ("/api/content/kanban", "/api/content"):
+        try:
+            ids = _ids_in(c.call(owner, "GET", path, label="cycle_content"),
+                          ("Idea", "Draft", "InProgress", "In Progress"))
+        except SimError:
+            continue
+        if ids:
+            return ids[0]
+    return None
+
+
+def _cycle_payload(c: Company, kind: str | None, project_id, client_id, content_id,
+                   rng: random.Random):
+    """The same body shape the workflow itself sends, dates included as sent today."""
+    if kind is None:
+        return None
+    stamp = rng.randint(1000, 9999)
+    if kind == "content":
+        return {"title": f"{MARK}perm post {stamp}", "description": f"{TAG} permission probe",
+                "type": "Post", "platform": "Facebook", "clientId": client_id,
+                "projectId": project_id,
+                "dueDate": (datetime.now(UTC) + timedelta(days=3)).isoformat()}
+    if kind == "content_update":
+        # PUT /api/content/{id} is the update route; submit-review asks for
+        # content.publish, a different permission, so it is not this probe.
+        return {"title": f"{MARK}perm rename {stamp}"}
+    if kind == "project":
+        return {"name": f"{MARK}perm retainer {stamp}", "clientAccountId": client_id,
+                "type": "Retainer", "priority": "Medium", "budget": 15000,
+                "currency": c.currency, "startDate": datetime.now(UTC).isoformat(),
+                "endDate": (datetime.now(UTC) + timedelta(days=30)).isoformat(),
+                "description": f"{TAG} permission probe", "tags": TAG}
+    if kind == "invoice":
+        return {"clientAccountId": client_id, "projectId": project_id, "taxRate": 14,
+                "currency": c.currency, "issueDateUtc": datetime.now(UTC).isoformat(),
+                "dueDateUtc": (datetime.now(UTC) + timedelta(days=14)).isoformat(),
+                "notes": f"{TAG} permission probe",
+                "items": [{"description": f"{TAG} retainer", "quantity": 1, "unitPrice": 2500}]}
+    if kind == "lead":
+        return {"companyName": f"{MARK}perm lead {stamp}", "contactName": "SIM Contact",
+                "contactEmail": f"sim{stamp}@example.test", "industry": "Retail",
+                "country": "EG", "city": "Cairo", "source": "Referral",
+                "priority": "Medium", "estimatedValue": 10000,
+                "notes": f"{TAG} permission probe"}
+    return None
+
+
+def permission_cycle(c: Company, rng: random.Random) -> dict:
+    """For each permission the workflow needs: owner grants it to the persona,
+    that persona does the work, the owner revokes it, and the refusal is proved.
+
+    The verdict is read off the status codes, never assumed: the gate must be
+    closed before the grant, open while granted, and closed again after it.
+    """
+    out: dict = {"against": c.name, "story": "grant, act, revoke for every permission the workflow needs",
+                 "rows": [], "blocked": []}
+    owner = _actor_for(c, ("members.manage",), prefer=("owner", "admin"))
+    if not owner:
+        out["blocked"].append("no persona holds members.manage, so no override can be set")
+        return out
+    project_id, client_id = _cycle_context(c, owner)
+    content_id = _cycle_content(c, owner)
+    out["context"] = {"project": project_id, "client": client_id, "content": content_id}
+    for key, prefer, method, path, kind in PERMISSION_CYCLE:
+        target, pkey = _cycle_target(c, prefer, key)
+        probe = f"{method} {path}"
+        row: dict = {"permission": key, "persona": target or "no eligible persona in this scenario",
+                     "personaKey": pkey, "probe": probe, "steps": [], "verdict": ""}
+        if not target:
+            row["verdict"] = "skipped: this scenario has nobody outside the owner to elevate"
+            out["rows"].append(row)
+            continue
+        if key in c.perms_of(target):
+            row["verdict"] = "default: the persona already holds it, so there is nothing to grant"
+            out["rows"].append(row)
+            continue
+        uid = c.user_id(target)
+        if not uid:
+            row["verdict"] = "blocked: the app returned no user id for the persona"
+            out["rows"].append(row)
+            continue
+        if "{content}" in path and not content_id:
+            row["verdict"] = "blocked: no content item to act on for this probe"
+            out["rows"].append(row)
+            continue
+        real_path = path.format(content=content_id or "")
+        payload = _cycle_payload(c, kind, project_id, client_id, content_id, rng)
+        before, before_detail = _gate(c, target, method, real_path, payload, "cycle_before_grant")
+        row["steps"].append({"step": "before grant", "status": before, "detail": before_detail})
+        override = f"/api/tenant/agencies/{c.agency}/team-members/{uid}/permission-overrides"
+        try:
+            c.call(owner, "PUT", override, {"granted": [key], "denied": []},
+                   write=True, label="cycle_grant")
+        except SimError as e:
+            row["steps"].append({"step": "grant", "error": str(e)[:200]})
+            row["verdict"] = "fail: the owner could not set the override"
+            out["rows"].append(row)
+            continue
+        c._perms.pop(target, None)
+        listed = key in c.perms_of(target)
+        row["steps"].append({"step": "grant", "who": c.name_of(owner) or c.role_of(owner),
+                             "to": c.name_of(target) or c.role_of(target),
+                             "listedInContext": listed})
+        during, during_detail = _gate(c, target, method, real_path, payload, "cycle_while_granted")
+        row["steps"].append({"step": "act as the persona", "status": during, "detail": during_detail})
+        try:
+            c.call(owner, "PUT", override, {"granted": [], "denied": []},
+                   write=True, label="cycle_revoke")
+        except SimError as e:
+            row["steps"].append({"step": "revoke", "error": str(e)[:200]})
+            row["verdict"] = "fail: the owner could not clear the override"
+            out["rows"].append(row)
+            continue
+        c._perms.pop(target, None)
+        still = key in c.perms_of(target)
+        after, after_detail = _gate(c, target, method, real_path, payload, "cycle_after_revoke")
+        row["steps"].append({"step": "after revoke", "status": after, "detail": after_detail,
+                             "stillListed": still})
+        if before not in GATE_CLOSED:
+            row["verdict"] = (f"inconclusive: the persona reached {real_path} before any grant "
+                              f"({before}), so this probe does not test '{key}'")
+        elif not listed:
+            row["verdict"] = "fail: the grant never showed up in the persona's context"
+            note_finding(f"{c.name}: the owner granted '{key}' to {target} but /api/identity/context "
+                         "never listed it")
+        elif during in GATE_CLOSED:
+            row["verdict"] = f"fail: the grant did not open the endpoint ({during} while granted)"
+            note_finding(f"{c.name}: '{key}' was granted to {target} and listed in context, but "
+                         f"{probe} still answered {during}")
+        elif during in GATE_INCONCLUSIVE:
+            row["verdict"] = f"inconclusive: the probe answered {during}"
+        elif after not in GATE_CLOSED:
+            row["verdict"] = f"fail: still allowed after the revoke ({after})"
+            note_finding(f"{c.name}: '{key}' survived its own revocation for {target}: {probe} "
+                         f"answered {after} after the owner cleared the override")
+        elif during == 200:
+            row["verdict"] = "pass"
+        elif during == 500:
+            row["verdict"] = ("pass: the gate opened (500 from the handler, the known DateTime "
+                              "defect) and closed after the revoke")
+        elif still:
+            row["verdict"] = f"fail: the revoke left '{key}' listed in context"
+        else:
+            row["verdict"] = f"pass: the gate opened ({during} from the handler, not a refusal) and closed after the revoke"
+        out["rows"].append(row)
+    return out
+
+
 def _rows_of(payload) -> list:
     """Lists come back either bare or wrapped; take whichever is there."""
     if isinstance(payload, list):
@@ -1886,6 +2120,25 @@ def story_client_thread(c: Company, rng: random.Random) -> dict:
 
 
 def mode_seed(api: Api, companies: list[Company], args) -> dict:
+    if getattr(args, "only_cycle", False):
+        info = {"mode": "seed", "cap": args.cap, "onlyCycle": True}
+        cycles = []
+        for c in companies:
+            try:
+                cycles.append(permission_cycle(c, random.Random((hash(c.name) + 3) & 0xFFFF)))
+            except Exception as e:  # noqa: BLE001
+                cycles.append({"against": c.name, "story": "permission cycle", "rows": [],
+                               "blocked": [f"harness error in the permission cycle: {type(e).__name__}: {e}"]})
+        info["permissionCycle"] = cycles
+        for cyc in cycles:
+            print(f"\n== permission cycle: {cyc.get('against')}")
+            for row in cyc.get("rows", []):
+                st = " ".join(f"{s['step']}={s.get('status', s.get('error', ''))}" for s in row.get("steps", []))
+                print(f"  {row['permission']:16s} {row['persona']:28s} {row['verdict']}   [{st}]")
+            for b in cyc.get("blocked", []):
+                print(f"  blocked: {b}")
+        info["findings"] = list(FINDINGS)
+        return info
     w = warmup(api)
     REC.max_requests = args.cap
     info = {"mode": "seed", "cap": args.cap, "warmup_ms": w["ms"], "cold_start": w["cold"]}
@@ -1933,6 +2186,21 @@ def mode_seed(api: Api, companies: list[Company], args) -> dict:
                                    "blocked": [f"harness error in the client story: {type(e).__name__}: {e}"],
                                    "steps": []})
     info["clientThread"] = client_stories
+    cycles = []
+    for c in companies:
+        try:
+            cycles.append(permission_cycle(c, random.Random((hash(c.name) + 3) & 0xFFFF)))
+        except Exception as e:  # noqa: BLE001
+            cycles.append({"against": c.name, "story": "permission cycle", "rows": [],
+                           "blocked": [f"harness error in the permission cycle: {type(e).__name__}: {e}"]})
+    info["permissionCycle"] = cycles
+    for cyc in cycles:
+        print(f"\n== permission cycle: {cyc.get('against')}")
+        for row in cyc.get("rows", []):
+            st = " ".join(f"{s['step']}={s.get('status', s.get('error', ''))}" for s in row.get("steps", []))
+            print(f"  {row['permission']:16s} {row['persona']:28s} {row['verdict']}   [{st}]")
+        for b in cyc.get("blocked", []):
+            print(f"  blocked: {b}")
     info["findings"] = list(FINDINGS)
     return info
 
@@ -2298,6 +2566,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--rounds", type=int, default=2, help="probe mode: rounds over the read list")
     ap.add_argument("--hours", type=int, default=24, help="report window")
     ap.add_argument("--force", action="store_true", help="run even in the overnight idle window")
+    ap.add_argument("--only-cycle", action="store_true",
+                    help="seed mode: run only the permission grant/act/revoke cycle")
     ap.add_argument("--no-stories", action="store_true",
                     help="live mode: skip the rotated story for this run")
     ap.add_argument("--print-markdown", action="store_true")
