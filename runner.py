@@ -1271,6 +1271,100 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
     return out
 
 
+def _probe_call(c: Company, email: str, method: str, path: str, payload=None, label: str = "probe"):
+    """Did this persona get through? (True, detail) or (False, refusal text)."""
+    try:
+        c.call(email, method, path, payload, write=(method != "GET"), label=label, soft=True)
+        return True, "call succeeded"
+    except SimError as e:
+        return False, str(e)[:200]
+
+
+def assert_revoked(c: Company, email: str, key: str, checks: list) -> list:
+    """The shared after-revocation assertion for every permission story.
+
+    Each check must now be refused. One that still succeeds is a security
+    defect: a grant that outlives its own revocation. It is recorded as a
+    finding with the person, the call and the status, not worked around.
+    """
+    out = []
+    for method, path, payload, what in checks:
+        allowed, detail = _probe_call(c, email, method, path, payload, label="after_revocation")
+        out.append({"check": what, "stillAllowed": allowed, "detail": detail})
+        if allowed:
+            note_finding(
+                f"permission '{key}' survived its own revocation in {c.name}: {email} "
+                f"({c.role_of(email)}) still completed {what} ({method} {path}) after the "
+                f"owner cleared the override")
+    return out
+
+
+def story_permission_revocation(c: Company, rng: random.Random) -> dict:
+    """Owner grants one permission to one person, that person uses it, the owner
+    removes it, and the same access must stop.
+
+    The after-revocation check is asserted, never assumed: it re-reads the
+    person's context and repeats the very call the grant opened.
+    """
+    spec = (getattr(c, "scenario", {}) or {}).get("permissionStory") or {}
+    key = spec.get("key") or "members.view"
+    path = spec.get("probePath") or f"/api/tenant/agencies/{c.agency}/team-members"
+    out: dict = {"against": c.name, "permission": key, "probe": f"GET {path}", "steps": [], "blocked": []}
+    owner = _actor_for(c, ("members.manage",), prefer=("owner", "admin"))
+    if not owner:
+        out["blocked"].append("no persona holds members.manage, so the override cannot be set")
+        return out
+    target = spec.get("member")
+    if not target:
+        for p in c.personas:
+            e = p.get("email")
+            if e and e != owner and key not in c.perms_of(e):
+                target = e
+                break
+    if not target:
+        out["blocked"].append(f"no persona lacks {key} before the grant, so elevation would be a no-op")
+        return out
+    uid = c.user_id(target)
+    if not uid:
+        out["blocked"].append(f"the app returned no user id for {target}")
+        return out
+    override = f"/api/tenant/agencies/{c.agency}/team-members/{uid}/permission-overrides"
+    before, detail = _probe_call(c, target, "GET", path, label="before_grant")
+    out["steps"].append({"step": "before grant", "who": c.name_of(target) or c.role_of(target),
+                         "allowed": before, "detail": detail})
+    if before:
+        out["blocked"].append(f"{target} already reaches {path} before any grant; "
+                              "this story needs a persona that does not")
+        return out
+    try:
+        c.call(owner, "PUT", override, {"granted": [key], "denied": []}, write=True, label="grant_override")
+        out["steps"].append({"step": "grant", "who": c.name_of(owner) or c.role_of(owner),
+                             "permission": key, "to": c.name_of(target) or c.role_of(target)})
+    except SimError as e:
+        out["blocked"].append(f"grant failed: {e}")
+        return out
+    c._perms.pop(target, None)
+    during, detail = _probe_call(c, target, "GET", path, label="while_granted")
+    out["steps"].append({"step": "use the grant", "allowed": during, "detail": detail})
+    if not during:
+        out["blocked"].append(f"the granted permission did not open {path} (refused: {detail})")
+    try:
+        c.call(owner, "PUT", override, {"granted": [], "denied": []}, write=True, label="revoke_override")
+        out["steps"].append({"step": "revoke", "who": c.name_of(owner) or c.role_of(owner)})
+    except SimError as e:
+        out["blocked"].append(f"revoke failed: {e}")
+        return out
+    c._perms.pop(target, None)
+    have = c.perms_of(target)
+    out["steps"].append({"step": "context after revoke", "permissionStillListed": key in have})
+    if key in have:
+        note_finding(f"the app still lists '{key}' for {target} in /api/identity/context "
+                     "after the owner cleared the override")
+    out["afterRevocation"] = assert_revoked(
+        c, target, key, [("GET", path, None, "the endpoint the grant opened")])
+    return out
+
+
 def mode_seed(api: Api, companies: list[Company], args) -> dict:
     w = warmup(api)
     REC.max_requests = args.cap
@@ -1290,6 +1384,13 @@ def mode_seed(api: Api, companies: list[Company], args) -> dict:
         except SimError as e:
             signups.append({"against": c.name, "blocked": [f"signup story: {e}"], "steps": []})
     info["signup"] = signups
+    perm_stories = []
+    for c in companies:
+        try:
+            perm_stories.append(story_permission_revocation(c, random.Random(hash(c.name) & 0xFFFF)))
+        except SimError as e:
+            perm_stories.append({"against": c.name, "blocked": [f"permission story: {e}"], "steps": []})
+    info["permissionStory"] = perm_stories
     info["findings"] = list(FINDINGS)
     return info
 
