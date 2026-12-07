@@ -1,16 +1,40 @@
 {
-  "company": "Cairo Canvas",
-  "agency_number": 2,
-  "size": "small",
-  "currency": "EGP",
-  "timezone": "Africa/Cairo",
-  "flow": ["delivery", "content"],
-  "chain": "Small agency: one project, one task, one review gate, one invoice. The owner carries account management and finance because there is nobody else to carry them.",
-  "personas": [
-    { "key": "owner",    "email": "owner@agency002.test", "role": "Owner" },
-    { "key": "pm",       "email": "s2x1@agency002.test",  "role": "Project Manager", "with": ["s6x1@agency002.test"] },
-    { "key": "designer", "email": "s6x1@agency002.test",  "role": "Designer" },
-    { "key": "client",   "email": "p3a47b4d1@portal002.test", "role": "Client", "client_company": "Aswan Digital 25" }
-  ],
-  "notes": "Small agency, 4 people. Personas are real seeded accounts (accounts sheet, agency 2). The shared password lives in the repo secret SIM_PASSWORD."
+ "company": "Cairo Canvas",
+ "agency_number": 2,
+ "size": "small",
+ "currency": "EGP",
+ "timezone": "Africa/Cairo",
+ "flow": [
+  "delivery",
+  "content"
+ ],
+ "chain": "Small agency: one project, one task, one review gate, one invoice. The owner carries account management and finance because there is nobody else to carry them.",
+ "personas": [
+  {
+   "key": "owner",
+   "email": "owner@agency002.test",
+   "role": "Owner"
+  },
+  {
+   "key": "pm",
+   "email": "s2x1@agency002.test",
+   "role": "Project Manager",
+   "with": [
+    "s6x1@agency002.test"
+   ]
+  },
+  {
+   "key": "designer",
+   "email": "s6x1@agency002.test",
+   "role": "Designer"
+  },
+  {
+   "key": "client",
+   "email": "p3a47b4d1@portal002.test",
+   "role": "Client",
+   "client_company": "Aswan Digital 25"
+  }
+ ],
+ "notes": "Small agency, 4 people. Personas are real seeded accounts (accounts sheet, agency 2). The shared password lives in the repo secret SIM_PASSWORD.",
+ "profile": "project_heavy"
 }

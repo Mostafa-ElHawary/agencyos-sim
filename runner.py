@@ -944,11 +944,35 @@ def module_totals(events: list[dict]) -> dict:
     return dict(sorted(out.items()))
 
 
+PROFILE_STEPS = {
+    # one story per company profile, so ten agencies are not the same mix ten times
+    "mixed_volume": MIX_STEPS,
+    "project_heavy": (("pm", "create_project"), ("pm", "create_task"), ("lead", "comment_task"),
+                      ("pm", "move_task"), ("pm", "complete_task"), ("pm", "read")),
+    "task_heavy": (("pm", "create_task"), ("lead", "comment_task"), ("lead", "move_task"),
+                   ("designer", "complete_task"), ("pm", "read")),
+    "content_heavy": (("copy", "create_content"), ("copy", "create_content"),
+                      ("am", "submit_content"), ("am", "approve_content"), ("am", "read")),
+    "finance_heavy": (("finance", "create_invoice"), ("finance", "send_invoice"),
+                      ("finance", "record_payment"), ("finance", "create_expense"),
+                      ("finance", "read")),
+    "crm_heavy": (("sales", "create_lead"), ("sales", "create_lead"), ("am", "create_project"),
+                  ("sales", "read")),
+    "client_portal": (("client", "read"), ("am", "create_project"), ("client", "read"),
+                      ("client", "read")),
+    "time_heavy": (("designer", "log_time"), ("designer", "log_time"), ("copy", "log_time"),
+                   ("pm", "create_task"), ("designer", "read")),
+    "team_collab": (("pm", "create_project"), ("lead", "create_task"), ("lead", "comment_task"),
+                    ("am", "comment_task"), ("ops", "read")),
+}
+
+
 def mixed_episode(c: Company, rng: random.Random) -> list[tuple[str, str]]:
-    """One pass over every module the company works in."""
+    """The story this company's profile calls for."""
+    steps = PROFILE_STEPS.get(c.sc.get("profile") or "mixed_volume", MIX_STEPS)
     have = {p.get("key") for p in c.personas}
     fallback = c.personas[0].get("key")
-    return [((k if k in have else fallback), a) for k, a in MIX_STEPS]
+    return [((k if k in have else fallback), a) for k, a in steps]
 
 
 # ---------------------------------------------------------------------------
@@ -1071,6 +1095,8 @@ def build_episode(c: Company, rng: random.Random) -> list[tuple[str, str]]:
 def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> int:
     """One company story, with each step's permission granted for the step and
     revoked after it, instead of the step being moved to whoever holds it."""
+    if not c.ready:
+        c.connect()          # ten agencies: connect only what this run drives
     personas = {p["key"]: p for p in c.personas}
     owner = c.personas[0]["email"]
     steps = build_episode(c, rng)
@@ -1196,16 +1222,22 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
     info["budget"] = REC.max_requests
     deadline = time.time() + args.duration
     seeds = [(c, random.Random(random.random())) for c in companies]
+    info["profiles"] = {c.name: (c.sc.get("profile") or "mixed_volume") for c in companies}
     if MIX_MODE:
-        # every run covers every module once per company before the random
-        # stories spend what is left of the budget
+        # a profile episode per company, as many as the budget allows, rotating the
+        # start each run so all ten agencies are covered over the day
         ran = 0
-        for c, rng in seeds:
+        n = len(seeds)
+        start = len(read_history(Path(args.state_dir))) % n if n else 0
+        order = [seeds[(start + i) % n] for i in range(n)]
+        allow = max(2, min(n, REC.max_requests // 8))
+        for c, rng in order[:allow]:
             if not REC.budget_left():
                 break
             run_episode(c, rng, (args.min_interval, args.min_interval * 2))
             ran += 1
         info["mix_episodes"] = ran
+        info["agencies_touched"] = [c.name for c, _ in order[:ran]]
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = []
         i = 0
@@ -3452,8 +3484,9 @@ def main(argv: list[str]) -> int:
     started = datetime.now(UTC).isoformat()
     info = {"mode": args.mode, "started_at": started, "scenarios": [s["company"] for s in scenarios]}
     try:
-        for c in companies:
-            c.connect()
+        if args.mode != "live":
+            for c in companies:
+                c.connect()
         if args.mode == "live":
             info.update(mode_live(api, companies, args))
         elif args.mode == "seed":

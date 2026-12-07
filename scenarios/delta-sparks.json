@@ -1,0 +1,72 @@
+{
+ "company": "Delta Sparks",
+ "agency_number": 6,
+ "size": "large",
+ "currency": "EGP",
+ "timezone": "Africa/Cairo",
+ "profile": "client_portal",
+ "flow": [
+  "client_portal"
+ ],
+ "chain": "Delta Sparks: the client account reading its own projects and invoices.",
+ "personas": [
+  {
+   "key": "owner",
+   "email": "owner@agency006.test",
+   "role": "Owner"
+  },
+  {
+   "key": "ops",
+   "email": "s1x1@agency006.test",
+   "role": "Operations Manager"
+  },
+  {
+   "key": "pm",
+   "email": "s2x1@agency006.test",
+   "role": "Project Manager"
+  },
+  {
+   "key": "am",
+   "email": "s3x1@agency006.test",
+   "role": "Account Manager"
+  },
+  {
+   "key": "sales",
+   "email": "s3x2@agency006.test",
+   "role": "Account Manager"
+  },
+  {
+   "key": "lead",
+   "email": "s11x1@agency006.test",
+   "role": "Team Lead"
+  },
+  {
+   "key": "designer",
+   "email": "s6x1@agency006.test",
+   "role": "Designer"
+  },
+  {
+   "key": "video",
+   "email": "s9x1@agency006.test",
+   "role": "Video Editor"
+  },
+  {
+   "key": "copy",
+   "email": "s7x1@agency006.test",
+   "role": "Copywriter"
+  },
+  {
+   "key": "finance",
+   "email": "s4x1@agency006.test",
+   "role": "Finance Manager"
+  },
+  {
+   "key": "client",
+   "email": "p060e645c@portal006.test",
+   "role": "Client"
+  }
+ ],
+ "members": 119,
+ "clients": 54,
+ "notes": "Real seeded accounts of this company (accounts sheet, tab Accounts); read from the database by scripts/build_scenarios.py. No accounts were created. Staff sign in as Team Member - defect 1 - so every step goes through the owner grant, act, revoke cycle."
+}
