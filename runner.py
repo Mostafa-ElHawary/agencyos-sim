@@ -29,6 +29,7 @@ import random
 import secrets
 import re
 import statistics
+import subprocess
 import sys
 import threading
 import time
@@ -1453,7 +1454,10 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
                                    "privacyPolicyVersion": privacy},
                           write=True, label="register_owner", actor=email, role="New owner",
                           obj=f"SIM signup {stamp}")
-        out["steps"].append({"step": "register", "agencyId": reg.get("agencyId") if isinstance(reg, dict) else None})
+        owner_id = (reg or {}).get("userId") if isinstance(reg, dict) else None
+        out["steps"].append({"step": "register",
+                             "agencyId": (reg or {}).get("agencyId") if isinstance(reg, dict) else None,
+                             "userId": owner_id})
     except SimError as e:
         msg = str(e)
         if "429" in msg:
@@ -1482,8 +1486,9 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
                                     "currency": c.currency},
                            write=True, label="create_agency", actor=email, role="New owner",
                            obj=f"SIM agency {stamp}") or {}
-        out["steps"].append({"step": "create agency",
-                             "agencyId": made.get("agencyId") or made.get("id")})
+        new_agency = made.get("agencyId") or made.get("id")
+        out["steps"].append({"step": "create agency", "agencyId": new_agency})
+        record_signup_artifact(new_agency, owner_id or "", made.get("name") or f"SIM signup {stamp}")
     except SimError as e:
         out["blocked"].append(f"create agency: {e}")
         return out
@@ -2131,6 +2136,17 @@ def story_client_thread(c: Company, rng: random.Random) -> dict:
 
 
 def mode_seed(api: Api, companies: list[Company], args) -> dict:
+    if getattr(args, "only_signup", False):
+        info = {"mode": "seed", "onlySignup": True}
+        info["signup"] = [story_signup(api, c, random.Random(hash(c.name) & 0xFFFF)) for c in companies]
+        for row in info["signup"]:
+            print(f"\n== signup: {row.get('against')}", flush=True)
+            for st in row.get("steps", []):
+                print(f"  {st}", flush=True)
+            for b in row.get("blocked", []):
+                print(f"  blocked: {b}", flush=True)
+        info["findings"] = list(FINDINGS)
+        return info
     if getattr(args, "only_cycle", False):
         info = {"mode": "seed", "cap": args.cap, "onlyCycle": True}
         cycles = []
@@ -2292,7 +2308,244 @@ def mode_reset(api: Api, companies: list[Company], args) -> dict:
                                   "paid invoices (kept as financial history)",
                                   "archived tasks/projects (soft-archived by the API)"]
         report["companies"].append({"company": c.name, **removed})
+    # the signup leg leaves an owner and an agency the API cannot delete itself
+    try:
+        artifacts = json.loads(SIGNUP_ARTIFACTS.read_text(encoding="utf-8")) if SIGNUP_ARTIFACTS.exists() else []
+    except (OSError, ValueError):
+        artifacts = []
+    cleanup, kept = [], []
+    for art in (artifacts if isinstance(artifacts, list) else []):
+        if not isinstance(art, dict):
+            continue
+        res = db_cleanup_signup(art.get("agencyId", ""), art.get("ownerUserId", ""))
+        cleanup.append({"agencyId": art.get("agencyId"), "name": art.get("name", ""),
+                        "status": res["status"], "deleted": res["deleted"],
+                        "refused": res["refused"], "remaining": res["remaining"]})
+        if res["status"] not in ("cleaned", "nothing to do: no agency with that id"):
+            kept.append(art)
+    report["signupCleanup"] = cleanup
+    try:
+        if kept:
+            SIGNUP_ARTIFACTS.write_text(json.dumps(kept, indent=1), encoding="utf-8")
+        elif SIGNUP_ARTIFACTS.exists():
+            SIGNUP_ARTIFACTS.unlink()
+    except OSError:
+        pass
     return report
+
+
+
+# ---------------------------------------------------------------------------
+# signup cleanup -- registering an owner creates a person and an agency that the
+# API itself cannot delete, so they are recorded as they are made and removed
+# from the database here, by id, at reset time
+# ---------------------------------------------------------------------------
+DB_VAULT = Path("/home/sandbox/.vault/monsterasp-test-db-db83347-02b4f8")
+DB_DSN_DEFAULT = ("host=db83347.public.databaseasp.net port=5432 "
+                  "dbname=db83347 user=db83347 sslmode=prefer")
+SIGNUP_ARTIFACTS: Path = Path("signup-artifacts.json")
+UUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
+# Any row in these tables means the agency is doing real work, and cleanup refuses.
+BUSINESS_TABLES = (("crm", "ClientAccounts"), ("crm", "Leads"), ("projects", "Projects"),
+                   ("content", "ContentItems"), ("billing", "Invoices"),
+                   ("taskmanagement", "TaskItems"), ("contracts", "Contracts"),
+                   ("campaign", "Campaigns"))
+
+
+def set_state_dir(path: str) -> None:
+    """Point the signup ledger at the run's state directory."""
+    global SIGNUP_ARTIFACTS
+    SIGNUP_ARTIFACTS = Path(path) / "signup-artifacts.json"
+
+
+def _psql(sql: str) -> tuple[int, str]:
+    """One statement against the test database. Credentials stay out of the code."""
+    env = dict(os.environ)
+    if not env.get("PGPASSWORD") and (DB_VAULT / "password").exists():
+        env["PGPASSWORD"] = (DB_VAULT / "password").read_text().strip()
+    dsn = os.environ.get("SIM_DB_DSN", DB_DSN_DEFAULT)
+    if "SIM_DB_DSN" not in os.environ and (DB_VAULT / "username").exists():
+        user = (DB_VAULT / "username").read_text().strip()
+        dsn = re.sub(r"user=\S+", f"user={user}", dsn)
+    try:
+        p = subprocess.run(["psql", dsn, "-v", "ON_ERROR_STOP=1", "-t", "-A", "-F", "|", "-c", sql],
+                           capture_output=True, text=True, env=env, timeout=60)
+        return p.returncode, (p.stdout or "") + (p.stderr or "")
+    except (OSError, subprocess.SubprocessError) as e:
+        return 1, f"{type(e).__name__}: {e}"
+
+
+def _db_business_counts(agency_id: str) -> dict[str, int]:
+    """Rows of real work in the agency: any of these and cleanup refuses."""
+    parts = [f"select '{s}.{t}' as t, count(*) as n from {s}.\"{t}\" where \"AgencyId\" = '{agency_id}'"
+             for s, t in BUSINESS_TABLES]
+    code, out = _psql(" union all ".join(parts))
+    found: dict[str, int] = {}
+    if code != 0:
+        return found
+    for line in out.splitlines():
+        if "|" not in line:
+            continue
+        name, n = line.split("|", 1)
+        try:
+            if int(n) > 0:
+                found[name] = int(n)
+        except ValueError:
+            continue
+    return found
+
+
+def _db_count(table: str, column: str, value: str) -> int:
+    code, out = _psql(f"select count(*) from {table} where \"{column}\" = '{value}'")
+    if code != 0:
+        return -1
+    try:
+        return int(out.strip().splitlines()[0])
+    except (ValueError, IndexError):
+        return -1
+
+
+def _db_delete_all(column: str, value: str, skip: tuple[str, ...] = ()) -> tuple[dict, list[str]]:
+    """Delete every row that carries this id, in one pass over the catalog.
+
+    Each table is tried inside its own exception block, so a table that a
+    foreign key still holds is reported and retried on the next pass instead of
+    aborting the whole cleanup. Nothing is forced.
+    """
+    skip_clause = ""
+    if skip:
+        listed = ",".join(f"'{t}'" for t in skip)
+        skip_clause = f"AND (table_schema||'.'||table_name) NOT IN ({listed})"
+    sql = f"""
+DO $clean$
+DECLARE r record; n bigint;
+BEGIN
+  FOR r IN SELECT table_schema, table_name FROM information_schema.columns
+           WHERE column_name = '{column}'
+             AND table_schema NOT IN ('pg_catalog','information_schema') {skip_clause}
+  LOOP
+    BEGIN
+      EXECUTE format('delete from %I.%I where %I = %L',
+                     r.table_schema, r.table_name, '{column}', '{value}');
+      GET DIAGNOSTICS n = ROW_COUNT;
+      IF n > 0 THEN RAISE NOTICE 'deleted % from %.%', n, r.table_schema, r.table_name; END IF;
+    EXCEPTION WHEN others THEN
+      RAISE NOTICE 'blocked %.%: %', r.table_schema, r.table_name, SQLERRM;
+    END;
+  END LOOP;
+END $clean$;
+"""
+    deleted: dict[str, int] = {}
+    blocked: list[str] = []
+    code, out = _psql(sql)
+    for line in out.splitlines():
+        hit = re.search(r"NOTICE:\s+deleted (\d+) from (\S+)", line)
+        if hit:
+            deleted[hit.group(2)] = deleted.get(hit.group(2), 0) + int(hit.group(1))
+            continue
+        miss = re.search(r"NOTICE:\s+blocked (\S+):", line)
+        if miss:
+            blocked.append(miss.group(1))
+    return deleted, blocked
+
+
+def _db_left(agency_id: str) -> dict[str, int]:
+    """What still carries the agency id, read back after the deletes."""
+    sql = f"""
+DO $left$
+DECLARE r record; n bigint;
+BEGIN
+  FOR r IN SELECT table_schema, table_name FROM information_schema.columns
+           WHERE column_name = 'AgencyId'
+             AND table_schema NOT IN ('pg_catalog','information_schema')
+  LOOP
+    EXECUTE format('select count(*) from %I.%I where %I = %L',
+                   r.table_schema, r.table_name, 'AgencyId', '{agency_id}') INTO n;
+    IF n > 0 THEN RAISE NOTICE 'left % in %.%', n, r.table_schema, r.table_name; END IF;
+  END LOOP;
+  SELECT count(*) INTO n FROM tenant."Agencies" WHERE "Id" = '{agency_id}';
+  IF n > 0 THEN RAISE NOTICE 'left % in tenant.Agencies', n; END IF;
+END $left$;
+"""
+    code, out = _psql(sql)
+    left: dict[str, int] = {}
+    for line in out.splitlines():
+        hit = re.search(r"NOTICE:\s+left (\d+) in (\S+)", line)
+        if hit:
+            left[hit.group(2)] = int(hit.group(1))
+    return left
+
+
+def db_cleanup_signup(agency_id: str, owner_user_id: str = "") -> dict:
+    """Remove one signup agency and its owner, and nothing else.
+
+    Refuses when the agency holds business data, so a seeded agency can never be
+    taken down by a wrong id. The result says what was deleted and what stayed.
+    """
+    out: dict = {"agencyId": agency_id, "ownerUserId": owner_user_id, "status": "",
+                 "deleted": {}, "refused": [], "remaining": {}}
+    if not UUID_RE.match(agency_id or ""):
+        out["status"] = "refused: the agency id is not a GUID"
+        return out
+    if _db_count('tenant."Agencies"', "Id", agency_id) <= 0:
+        out["status"] = "nothing to do: no agency with that id"
+        return out
+    busy = _db_business_counts(agency_id)
+    if busy:
+        out["refused"] = [f"{t}: {n} row(s)" for t, n in sorted(busy.items())]
+        out["status"] = "refused: this agency holds business data"
+        return out
+    for _ in range(3):
+        deleted, blocked = _db_delete_all("AgencyId", agency_id, skip=('tenant.Agencies',))
+        for table, n in deleted.items():
+            out["deleted"][table] = out["deleted"].get(table, 0) + n
+        if not blocked:
+            break
+    code, txt = _psql(f'delete from tenant."Agencies" where "Id" = \'{agency_id}\'')
+    if code != 0:
+        out["status"] = f"failed: the agency row would not delete ({txt.strip()[:160]})"
+        return out
+    out["deleted"]['tenant.Agencies'] = 1
+    if owner_user_id and UUID_RE.match(owner_user_id):
+        for column in ("UserId", "ApplicationUserId"):
+            for _ in range(2):
+                more, blocked = _db_delete_all(column, owner_user_id)
+                for table, n in more.items():
+                    out["deleted"][table] = out["deleted"].get(table, 0) + n
+                if not blocked:
+                    break
+        if _db_count('tenant."AgencyMemberships"', "UserId", owner_user_id) <= 0:
+            code, txt = _psql(f'delete from identity."Users" where "Id" = \'{owner_user_id}\'')
+            if code == 0:
+                out["deleted"]['identity.Users'] = 1
+            else:
+                out["remaining"]['identity.Users'] = txt.strip()[:160]
+        else:
+            out["remaining"]['identity.Users'] = "kept: the person still belongs to another agency"
+    left = _db_left(agency_id)
+    if left:
+        out["remaining"]["agency_rows"] = left
+    out["status"] = "cleaned" if not out["remaining"] else "cleaned with leftovers"
+    return out
+
+def record_signup_artifact(agency_id: str, owner_user_id: str, name: str = "") -> None:
+    """Remember what the signup leg created, so --mode reset can take it away."""
+    if not agency_id:
+        return
+    try:
+        data = json.loads(SIGNUP_ARTIFACTS.read_text(encoding="utf-8")) if SIGNUP_ARTIFACTS.exists() else []
+    except (OSError, ValueError):
+        data = []
+    if not isinstance(data, list):
+        data = []
+    data = [d for d in data if isinstance(d, dict) and d.get("agencyId") != agency_id]
+    data.append({"agencyId": agency_id, "ownerUserId": owner_user_id, "name": name,
+                 "at": datetime.now(UTC).isoformat()})
+    try:
+        SIGNUP_ARTIFACTS.parent.mkdir(parents=True, exist_ok=True)
+        SIGNUP_ARTIFACTS.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    except OSError:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -2577,6 +2830,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--rounds", type=int, default=2, help="probe mode: rounds over the read list")
     ap.add_argument("--hours", type=int, default=24, help="report window")
     ap.add_argument("--force", action="store_true", help="run even in the overnight idle window")
+    ap.add_argument("--only-signup", action="store_true",
+                    help="seed mode: run only the signup story")
     ap.add_argument("--only-cycle", action="store_true",
                     help="seed mode: run only the permission grant/act/revoke cycle")
     ap.add_argument("--no-stories", action="store_true",
@@ -2610,6 +2865,7 @@ def main(argv: list[str]) -> int:
         api.tokens.update(json.loads(Path(args.tokens_file).read_text(encoding="utf-8")))
     companies = [Company(api, sc, args.password) for sc in scenarios]
 
+    set_state_dir(args.state_dir)
     started = datetime.now(UTC).isoformat()
     info = {"mode": args.mode, "started_at": started, "scenarios": [s["company"] for s in scenarios]}
     try:

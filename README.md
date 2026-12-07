@@ -93,6 +93,40 @@ Every row is tagged `SIM` in the fields the API exposes:
 
 It prints a per-company count of everything it removed.
 
+Signup is the one thing the API cannot undo. Registering an owner creates a
+person and, on the next call, an agency; there is no delete endpoint for either.
+So the runner records every agency the signup story creates in
+`signup-artifacts.json` under the state directory, and `--mode reset` deletes
+those agencies and their owners straight from the test database, by id, with the
+credentials in the vault. That delete refuses when the agency holds any clients,
+leads, projects, content, invoices, tasks, contracts or campaigns, so a wrong id
+can never take a seeded agency down with it. When the ledger ends up empty, the
+file is removed.
+
+`--only-signup` and `--only-cycle` run just that one story, which is how either
+fits inside a two minute shell call.
+
+## The signup leg: what it proves, and what it does not
+
+Proves, on this server:
+
+- `POST /api/identity/auth/register/owner` answers 200 and issues a usable account.
+- `POST /api/identity/auth/login` answers 200 with a token and no MFA challenge.
+- `POST /api/tenant/agencies` with `country` and `timeZoneId` creates the tenant
+  (a `timezone` field instead is a 400).
+- `GET /api/identity/context` then reports that tenant, role `Owner`, and its
+  permission set.
+
+Does not prove:
+
+- Email verification. This server has no email sender, so registration answers
+  with `devUnverifiedSignup: true` and a message that says in plain words the
+  account was created already verified and this path cannot run in production.
+  That is the DEV MODE path. A later reader must not take it for the production
+  one, and a green signup story says nothing about the verification mail.
+- Anything about the invitation accept leg: with `@*.test` addresses there is no
+  mailbox to read the token from, so that step is reported as blocked.
+
 ## Reports
 
 `--mode report` reads the stored history and produces:
