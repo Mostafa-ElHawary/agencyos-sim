@@ -779,19 +779,227 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
     return info
 
 
+# ---------------------------------------------------------------------------
+# seed: make every screen a story touches show real data
+# ---------------------------------------------------------------------------
+SEED_TASK_STATES = ["ToDo", "InProgress", "Review", "Done"]
+SEED_CONTENT_STATES = ["Idea", "Writing", "Review", "ClientApproval", "Published"]
+SEED_LEAD_STATES = ["New", "Contacted", "Qualified", "ProposalSent", "Negotiation"]
+
+
+def _rows(out, *keys):
+    """Pull a list out of whatever shape a list endpoint answers with."""
+    if isinstance(out, list):
+        return out
+    if isinstance(out, dict):
+        for k in keys:
+            v = out.get(k)
+            if isinstance(v, list):
+                return v
+    return []
+
+
+def _persona(c: Company, key: str) -> str:
+    for p in c.personas:
+        if p.get("key") == key:
+            return p["email"]
+    return c.personas[0]["email"]
+
+
+def _reviewer_email(c: Company, actor: str) -> str | None:
+    for persona in c.personas:
+        email = persona.get("email")
+        if email and email != actor and c.can(email, ("tasks.review", "tasks.approve")):
+            return email
+    first = c.personas[0].get("email")
+    return first if first and first != actor else None
+
+
+def _seed_project(c: Company, rng: random.Random) -> tuple[str | None, str | None]:
+    """Prefer a real project that already exists; only create one if there is none."""
+    owner = _persona(c, "owner")
+    rows = _rows(c.call(owner, "GET", "/api/projects", label="seed_projects"), "projects", "items")
+    plain = [p for p in rows if MARK not in (p.get("name") or "") and not p.get("isArchived")]
+    pool = plain or rows
+    if pool:
+        proj = rng.choice(pool)
+        return proj.get("id"), proj.get("clientAccountId") or proj.get("clientId")
+    if not c.clients:
+        c.refresh_clients()
+    client = rng.choice(c.clients)["id"]
+    body = {"name": f"{MARK}{c.name.split()[0]}-seed retainer", "clientAccountId": client,
+            "type": "Retainer", "priority": "Medium", "budget": 25000, "currency": c.currency,
+            "startDate": datetime.now(UTC).isoformat(),
+            "endDate": (datetime.now(UTC) + timedelta(days=45)).isoformat(),
+            "description": f"{TAG} simulated engagement", "tags": TAG}
+    out = c.call(owner, "POST", "/api/projects", body, write=True, label="seed_project")
+    return out["id"], client
+
+
+def _ensure_members(c: Company, project_id: str, emails: list[str]) -> None:
+    owner = _persona(c, "owner")
+    for email in dict.fromkeys(emails):
+        uid = c.user_id(email)
+        if not uid:
+            continue
+        c.call(owner, "POST", f"/api/projects/{project_id}/members",
+               {"userId": uid, "role": "Contributor"}, write=True, label="seed_member", soft=True)
+
+
+def _seed_task(c: Company, rng: random.Random, project_id: str, state: str,
+               assignee: str, creator: str, reviewer: str | None) -> str | None:
+    uid = c.user_id(assignee)
+    body = {"title": f"{MARK}seed {state.lower()} task {rng.randint(100, 999)}",
+            "projectId": project_id, "assigneeUserId": uid or None,
+            "priority": rng.choice(["Low", "Medium", "High"]),
+            "dueDate": (datetime.now(UTC) + timedelta(days=rng.randint(1, 10))).isoformat(),
+            "estimatedHours": rng.choice([2, 3, 5]), "description": f"{TAG} simulated task", "tags": TAG}
+    out = c.call(creator, "POST", "/api/tasks", body, write=True, label="seed_task")
+    tid = out.get("id")
+    if not tid:
+        return None
+    if state != "ToDo":
+        c.call(assignee, "POST", f"/api/tasks/{tid}/status", {"status": "InProgress"},
+               write=True, label="seed_task_move", soft=True)
+    if state in ("Review", "Done"):
+        c.call(assignee, "POST", f"/api/tasks/{tid}/submit-review", {},
+               write=True, label="seed_task_submit", soft=True)
+    if state == "Done" and reviewer:
+        c.call(reviewer, "POST", f"/api/tasks/{tid}/review/decision",
+               {"decision": "Approved", "comment": f"{TAG} ok"},
+               write=True, label="seed_task_decision", soft=True)
+        c.call(assignee, "POST", f"/api/tasks/{tid}/complete", {},
+               write=True, label="seed_task_complete", soft=True)
+    return tid
+
+
+def _seed_content(c: Company, rng: random.Random, project_id: str, client_id: str,
+                  state: str, creator: str) -> str | None:
+    body = {"title": f"{MARK}seed {state.lower()} piece {rng.randint(100, 999)}",
+            "description": f"{TAG} simulated content",
+            "type": rng.choice(["Post", "Carousel", "Story", "Reel"]),
+            "platform": rng.choice(["Facebook", "Instagram", "LinkedIn"]),
+            "clientId": client_id, "projectId": project_id,
+            "dueDate": (datetime.now(UTC) + timedelta(days=rng.randint(1, 7))).isoformat()}
+    out = c.call(creator, "POST", "/api/content", body, write=True, label="seed_content")
+    cid = out.get("id")
+    if not cid:
+        return None
+    if state != "Idea":
+        c.call(creator, "POST", f"/api/content/{cid}/stage", {"newStatus": state},
+               write=True, label="seed_content_stage", soft=True)
+    return cid
+
+
+def _seed_lead(c: Company, rng: random.Random, state: str, creator: str) -> str | None:
+    body = {"companyName": f"{MARK}seed lead {rng.randint(1000, 9999)}",
+            "contactName": "SIM Contact", "contactEmail": f"sim{rng.randint(1000, 9999)}@example.test",
+            "industry": "Retail", "country": "EG", "city": "Cairo", "source": "Referral",
+            "priority": "Medium", "estimatedValue": rng.choice([10000, 25000]),
+            "notes": f"{TAG} simulated lead"}
+    out = c.call(creator, "POST", "/api/crm/leads", body, write=True, label="seed_lead")
+    lid = out.get("id")
+    if not lid:
+        return None
+    if state != "New":
+        c.call(creator, "POST", f"/api/crm/leads/{lid}/stage", {"stage": state},
+               write=True, label="seed_lead_stage", soft=True)
+    return lid
+
+
+def seed_company(c: Company, rng: random.Random) -> dict:
+    """Populate every module a story touches, then report what each screen shows."""
+    out = {"company": c.name, "blocked": [], "created": {}, "screens": {}}
+    pm, designer = _persona(c, "pm"), _persona(c, "designer")
+    am, owner = _persona(c, "am"), _persona(c, "owner")
+    finance, sales, copy = _persona(c, "finance"), _persona(c, "sales"), _persona(c, "copy")
+    project_id, client_id = _seed_project(c, rng)
+    out["project"] = project_id
+    if not project_id:
+        out["blocked"].append("projects: could not create or find a project")
+        return out
+    if not client_id:
+        c.refresh_clients()
+        client_id = c.clients[0]["id"] if c.clients else None
+    _ensure_members(c, project_id, [designer, copy, am, pm])
+
+    reviewer = _reviewer_email(c, designer)
+    task_ids = []
+    for state in SEED_TASK_STATES:
+        tid = _seed_task(c, rng, project_id, state, designer, pm, reviewer)
+        if tid:
+            task_ids.append((state, tid))
+    out["created"]["tasks"] = len(task_ids)
+
+    for state in SEED_CONTENT_STATES:
+        try:
+            _seed_content(c, rng, project_id, client_id, state, am)
+        except SimError as e:
+            out["blocked"].append(f"content {state}: {e}")
+            break
+    for state in SEED_LEAD_STATES:
+        try:
+            _seed_lead(c, rng, state, sales)
+        except SimError as e:
+            out["blocked"].append(f"lead {state}: {e}")
+            break
+
+    for state, tid in task_ids[:2]:
+        try:
+            c.call(designer, "POST", "/api/timetracking/entries",
+                   {"entryDate": datetime.now(UTC).isoformat(), "hours": 1.5,
+                    "entryType": "Billable", "description": f"{TAG} time on simulated task",
+                    "taskId": tid, "projectId": project_id},
+                   write=True, label="seed_time", soft=True)
+        except SimError as e:
+            out["blocked"].append(f"time entry: {e}")
+            break
+
+    # invoices are known-broken until the deploy applies migrations: record, do not fake
+    try:
+        c.call(am, "POST", "/api/finance/invoices",
+               {"clientAccountId": client_id, "projectId": project_id, "taxRate": 14,
+                "currency": c.currency, "issueDateUtc": datetime.now(UTC).isoformat(),
+                "dueDateUtc": (datetime.now(UTC) + timedelta(days=14)).isoformat(),
+                "notes": f"{TAG} simulated invoice",
+                "items": [{"description": f"{TAG} retainer", "quantity": 1, "unitPrice": 5000}]},
+               write=True, label="seed_invoice", soft=True)
+        out["created"]["invoice"] = 1
+    except SimError as e:
+        out["blocked"].append(f"invoice create: {e}")
+
+    # what each persona now sees on their screen
+    screens = {
+        "tasks.pm": (pm, "/api/tasks", ("tasks",)),
+        "tasks.designer": (designer, "/api/tasks", ("tasks",)),
+        "content.kanban": (am, "/api/content/kanban", ()),
+        "leads.sales": (sales, "/api/crm/leads", ("leads", "items")),
+        "invoices.finance": (finance, "/api/finance/invoices", ("invoices", "items")),
+        "timesheet.designer": (designer, "/api/timetracking/entries", ("entries", "items")),
+        "projects.pm": (pm, "/api/projects", ("projects", "items")),
+        "dashboard.owner": (owner, "/api/dashboard/owner", ()),
+    }
+    for label, (email, path, keys) in screens.items():
+        try:
+            rows = _rows(c.call(email, "GET", path, label=f"screen:{label}"), *keys)
+            out["screens"][label] = len(rows) if rows else 0
+        except SimError as e:
+            out["screens"][label] = f"error: {e}"
+    return out
+
+
 def mode_seed(api: Api, companies: list[Company], args) -> dict:
     w = warmup(api)
     REC.max_requests = args.cap
     info = {"mode": "seed", "cap": args.cap, "warmup_ms": w["ms"], "cold_start": w["cold"]}
-    total = 0
+    seeded = []
     for c in companies:
         rng = random.Random(hash(c.name) & 0xFFFF)
-        while REC.budget_left():
-            done = run_episode(c, rng, (0.05, 0.2))
-            total += done
-            if done == 0:
-                break
-    info["episodes"] = total
+        try:
+            seeded.append(seed_company(c, rng))
+        except SimError as e:
+            seeded.append({"company": c.name, "fatal": str(e), "blocked": [], "screens": {}})
+    info["seed"] = seeded
     return info
 
 
