@@ -34,6 +34,7 @@ import threading
 import time
 import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -1203,6 +1204,80 @@ def seed_company(c: Company, rng: random.Random) -> dict:
     return out
 
 
+MAILTM = "https://api.mail.tm"
+
+
+def _hydra(payload) -> list:
+    """mail.tm answers either a hydra collection or a plain list."""
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        return payload.get("hydra:member") or payload.get("@graph") or []
+    return []
+
+
+def _mailtm(method: str, path: str, payload=None, token=None):
+    headers = {"Accept": "application/json"}
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode()
+        headers["Content-Type"] = "application/json"
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    req = urllib.request.Request(MAILTM + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        raise SimError(f"mailbox {method} {path} -> {e.code} "
+                       f"{scrub(e.read().decode('utf-8', 'replace'), 160)}")
+    except Exception as e:  # noqa: BLE001
+        raise SimError(f"mailbox {method} {path} -> {type(e).__name__}")
+    try:
+        return json.loads(raw or "null")
+    except ValueError:
+        raise SimError(f"mailbox {method} {path} returned non-JSON")
+
+
+class Mailbox:
+    """A disposable inbox the runner can read, so the invitation leg is real.
+
+    The address and its password are generated per run and never printed or
+    stored; only the inbox is used, and only to read the invite the app sent.
+    """
+
+    def __init__(self, local: str) -> None:
+        domains = _hydra(_mailtm("GET", "/domains"))
+        if not domains:
+            raise SimError("the disposable mail service returned no domain")
+        self.address = f"{local}@{domains[0]['domain']}"
+        self.password = "Sim-" + secrets.token_hex(10)   # never printed, never stored
+        _mailtm("POST", "/accounts", {"address": self.address, "password": self.password})
+        self.token = (_mailtm("POST", "/token",
+                              {"address": self.address, "password": self.password}) or {}).get("token")
+        if not self.token:
+            raise SimError("the disposable mailbox would not issue a token")
+
+    def messages(self) -> list:
+        return _hydra(_mailtm("GET", "/messages", token=self.token))
+
+    def wait_for_token(self, timeout: float = 120.0) -> str | None:
+        """Poll the inbox for the invitation link and return its token."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                for m in self.messages():
+                    body = _mailtm("GET", "/messages/" + m.get("id", ""), token=self.token) or {}
+                    text = " ".join(str(body.get(k) or "") for k in ("text", "html", "intro"))
+                    found = re.search(r"token=([A-Za-z0-9%._\-]+)", text)
+                    if found:
+                        return urllib.parse.unquote(found.group(1))
+            except SimError:
+                pass
+            time.sleep(5)
+        return None
+
+
 def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
     """A new company registers, invites a teammate, and is proven isolated.
 
@@ -1214,7 +1289,13 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
     stamp = int(time.time())
     email = f"sim-owner-{stamp}@sim.test"
     password = "Sim-" + secrets.token_hex(8)          # never stored, never printed
-    invitee = f"sim-member-{stamp}@sim.test"
+    box = None
+    try:
+        box = Mailbox(f"sim-{stamp}-{secrets.token_hex(3)}")
+        invitee = box.address
+    except SimError as e:
+        invitee = f"sim-member-{stamp}@sim.test"
+        out["blocked"].append(f"disposable mailbox unavailable ({e}); the accept leg cannot be read")
     try:
         reg = api.request("POST", "/api/identity/auth/register/owner",
                           payload={"firstName": "SIM", "lastName": f"Signup{stamp}",
@@ -1253,9 +1334,39 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
                               write=True, label="invite_member", actor=email, role="New owner",
                               obj=invitee)
             out["steps"].append({"step": "invite", "invitationId": (inv or {}).get("invitationId")})
-            out["blocked"].append("accept invitation: needs the token emailed to "
-                                  f"{invitee}; there is no mailbox behind @sim.test, so the "
-                                  "accept leg cannot be completed from the harness")
+            accept_token = box.wait_for_token() if box else None
+            if not accept_token:
+                out["blocked"].append(f"accept invitation: no invite email reached {invitee}")
+            else:
+                pwd = "Sim-" + secrets.token_hex(8)      # never printed, never stored
+                try:
+                    api.request("POST", "/api/identity/invitations/accept",
+                                payload={"token": accept_token, "firstName": "SIM",
+                                         "lastName": f"Invited{stamp}", "password": pwd},
+                                write=True, label="accept_invitation", actor=invitee,
+                                role="Invited member", obj=invitee)
+                    out["steps"].append({"step": "accept", "who": invitee})
+                except SimError as e:
+                    out["blocked"].append(f"accept invitation: {e}")
+                    accept_token = None
+                if accept_token:
+                    try:
+                        tok2 = api.login(invitee, pwd)
+                        ctx2 = api.request("GET", "/api/identity/context", token=tok2,
+                                           label="context:invited", actor=invitee,
+                                           role="Invited member") or {}
+                        joined = (ctx2.get("tenant") or {}).get("tenantId")
+                        role2 = ctx2.get("role")
+                        out["steps"].append({"step": "joined", "agency": joined, "role": role2,
+                                             "sameTenant": joined == agency})
+                        if joined and joined != agency:
+                            note_finding(f"an invited member accepted into {agency} but landed in "
+                                         f"tenant {joined}")
+                        if role2 and "team member" not in str(role2).lower():
+                            note_finding(f"invited as Team Member but the app reports role "
+                                         f"'{role2}' for {invitee}")
+                    except SimError as e:
+                        out["blocked"].append(f"login as the invited member: {e}")
         except SimError as e:
             out["blocked"].append(f"invite: {e}")
         # isolation: the new tenant must not reach the seeded agency's data
