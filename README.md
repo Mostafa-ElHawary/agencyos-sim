@@ -152,3 +152,23 @@ scenarios/nile-and-co.json      company 1 personas and flow
 scenarios/cairo-canvas.json     company 2 personas and flow
 .github/workflows/sim.yml       15-minute burst + daily report
 ```
+
+## Report history
+
+Every daily report, and every burst run that raises an alert, is written into
+the repository so the history outlives the Actions cache:
+
+```
+reports/<YYYY-MM-DD>/<run-id>/
+  report.md        the daily report as markdown
+  report.json      the raw report object the markdown was built from
+  alert.md         alert snapshot, written whenever the stored history has alerts
+  alert.json       the raw report behind alert.md
+  run.json         what the live burst did in that run
+  probe.json       what the read probe did in that run
+  meta.json        run id, run number, event, mode, commit sha, file list, alerts
+```
+
+`scripts/publish_report.py` collects the files, and `scripts/commit_reports.sh`
+commits them as `sim-bot`. Quiet bursts without alerts stay in the cache only,
+so the repository gets one commit per day plus one per alert run.
