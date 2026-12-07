@@ -1,37 +1,52 @@
 name: sim
 
-# Two jobs on two schedules:
-#   burst  - every 15 minutes: a 5-minute live burst plus a timed read probe
+# Two jobs:
+#   burst  - a live soak against the test site, plus a timed read probe
 #   daily  - 05:10 UTC (07:10 Cairo): the daily report
 #
-# The daily weight curve lives in runner.py (HOURLY_WEIGHT, Africa/Cairo), so a
-# burst outside working hours is skipped inside the runner instead of in cron.
+# Triggered by workflow_dispatch. A plain dispatch with no inputs runs the
+# default soak: mode=live, soak_minutes=60, profile=workday, workers=10.
+# One dispatch = one long soak, so nothing needs to fire every 15 minutes.
+#
+# The daily weight curve lives in runner.py (HOURLY_WEIGHT, Africa/Cairo): peak
+# 08:00-11:00, moderate afternoon, near zero overnight. A workday soak outside
+# working hours is skipped inside the runner instead of in cron. profile=peak
+# passes --force so a soak runs outside the working window too.
 #
 # Report history: every daily report, and every burst run that raises an alert,
 # is written to reports/<UTC date>/<run-id>/ and committed back to the repo, so
-# the history survives the Actions cache and can be read by other jobs.
+# the history survives the Actions cache and can be read by other jobs. The
+# <run-id> segment is unique per run, so two runs can never write the same
+# folder. The concurrency group below also queues a second dispatch instead of
+# letting it overlap the first, which keeps the 256 MB test site from taking two
+# soaks at once.
 
 on:
   schedule:
-    - cron: "*/15 * * * *"
     - cron: "10 5 * * *"
   workflow_dispatch:
     inputs:
       mode:
         description: "live | probe | seed | reset | report"
         default: "live"
-      cap:
-        description: "seed mode request budget"
-        default: "40"
+      soak_minutes:
+        description: "live soak length in minutes (one dispatch = one soak)"
+        default: "60"
+      profile:
+        description: "workday (Cairo curve, skips overnight) | peak (force a run outside working hours)"
+        default: "workday"
       workers:
         description: "parallel workers (10..50)"
         default: "10"
       duration:
-        description: "burst length in seconds"
-        default: "300"
+        description: "optional override: soak length in seconds (0 = use soak_minutes)"
+        default: "0"
       max_requests:
-        description: "request budget per burst"
-        default: "120"
+        description: "request budget per run (0 = derive from soak_minutes)"
+        default: "0"
+      cap:
+        description: "seed mode request budget"
+        default: "40"
 
 concurrency:
   group: sim-burst
@@ -50,9 +65,9 @@ env:
 
 jobs:
   burst:
-    if: github.event.schedule != '10 5 * * *'
+    if: github.event_name != 'schedule' || github.event.schedule != '10 5 * * *'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
 
@@ -70,17 +85,42 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Live burst
-        if: github.event_name == 'schedule' || inputs.mode == 'live'
+      - name: Live soak
+        if: github.event_name != 'schedule' || inputs.mode == 'live' || inputs.mode == ''
+        env:
+          SOAK_MINUTES: ${{ inputs.soak_minutes || '60' }}
+          DURATION_OVERRIDE: ${{ inputs.duration || '0' }}
+          BUDGET_IN: ${{ inputs.max_requests || '0' }}
+          WORKERS_IN: ${{ inputs.workers || '10' }}
+          PROFILE: ${{ inputs.profile || 'workday' }}
         run: |
+          set -euo pipefail
+          SOAK="${SOAK_MINUTES:-60}"
+          DURATION="${DURATION_OVERRIDE:-0}"
+          if [ "$DURATION" = "0" ]; then DURATION=$(( SOAK * 60 )); fi
+          BUDGET="${BUDGET_IN:-0}"
+          if [ "$BUDGET" = "0" ]; then
+            if [ "${PROFILE:-workday}" = "peak" ]; then
+              # --force bypasses the overnight skip, but the curve still scales the
+              # budget and the worker count, so give the budget enough headroom that
+              # the wall-clock duration is what ends the soak, never the budget.
+              BUDGET=$(( SOAK * 600 * 50 ))
+            else
+              BUDGET=$(( SOAK * 600 ))
+            fi
+          fi
+          EXTRA=""
+          if [ "${PROFILE:-workday}" = "peak" ]; then EXTRA="--force"; fi
+          echo "soak=${SOAK}m duration=${DURATION}s budget=${BUDGET} workers=${WORKERS_IN:-10} profile=${PROFILE:-workday}"
           python runner.py --mode live --all-scenarios \
-            --workers "${{ inputs.workers || 10 }}" \
-            --duration "${{ inputs.duration || 300 }}" \
-            --max-requests "${{ inputs.max_requests || 120 }}" \
+            --workers "${WORKERS_IN:-10}" \
+            --duration "$DURATION" \
+            --max-requests "$BUDGET" \
+            $EXTRA \
             --state-dir state --out run.json
 
       - name: Timed read probe
-        if: github.event_name == 'schedule' || inputs.mode == 'probe'
+        if: inputs.mode == 'probe'
         run: |
           python runner.py --mode probe --all-scenarios --rounds 2 \
             --state-dir state --out probe.json
@@ -101,7 +141,7 @@ jobs:
       # history has alerts, into reports/<date>/<run-id>/.
       - name: Save report files
         id: save
-        if: always() && (github.event_name == 'schedule' || inputs.mode == 'live' || inputs.mode == 'probe' || inputs.mode == 'seed')
+        if: always() && (github.event_name == 'schedule' || inputs.mode == 'live' || inputs.mode == 'probe' || inputs.mode == 'seed' || inputs.mode == '')
         run: |
           python scripts/publish_report.py \
             --out-dir "reports/$(date -u +%F)/${{ github.run_id }}" \
