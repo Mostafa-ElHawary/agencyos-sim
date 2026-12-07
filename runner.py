@@ -368,6 +368,13 @@ class Company:
         self.ready = False
 
     # -- setup --------------------------------------------------------------
+    def drop_token(self, email: str) -> None:
+        """Forget a cached token so the next call signs in again, which is what a
+        permission override needs: the token issued before the grant does not
+        carry the new permission."""
+        self._tokens.pop(email, None)
+        self._perms.pop(email, None)
+
     def connect(self) -> None:
         owner = self.personas[0]
         tok = self.api.login(owner["email"], self.password)
@@ -1119,7 +1126,7 @@ def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> i
                 try:
                     c.call(owner, "PUT", override, {"granted": [perm], "denied": []},
                            write=True, label="episode_grant")
-                    c._perms.pop(email, None)
+                    c.drop_token(email)      # sign in again so the step carries the grant
                     granted = perm
                 except SimError as e:
                     note_permission_gap(f"{c.name}: the owner could not grant {perm} to {key} "
@@ -1138,7 +1145,7 @@ def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> i
                 try:
                     c.call(owner, "PUT", override, {"granted": [], "denied": []},
                            write=True, label="episode_revoke")
-                    c._perms.pop(email, None)
+                    c.drop_token(email)
                 except SimError as e:
                     note_finding(f"{c.name}: the override granted to {key} for "
                                  f"{action.replace('_', ' ')} could not be cleared: {str(e)[:160]}")
@@ -3072,8 +3079,9 @@ def run_id_of(info: dict) -> str:
 
 KNOWN_BROKEN = ("POST /api/content", "POST /api/finance/invoices")
 KNOWN_NOISE = ("POST /api/projects/{id}/members",)
-AVAIL_STATUSES = {0, 429, 502, 503, 504}
-RAMP_BASE_REQUESTS = 120
+AVAIL_STATUSES = {429, 502, 503, 504}
+NETWORK_CODES = ("network", "timeout", "timed out", "connection", "urlerror", "socket")
+RAMP_BASE_REQUESTS = 200
 RAMP_MIN_REQUESTS = 40
 RAMP_MAX_REQUESTS = 600
 RAMP_AVAIL_LIMIT = 0.05
@@ -3152,9 +3160,11 @@ def ramp_plan(state_dir: Path, rows_now: int | None) -> dict:
         ev = h.get("events") or []
         if not ev:
             continue
-        avail = sum(1 for e in ev if e.get("status") in AVAIL_STATUSES)
         any_err = sum(1 for e in ev if e.get("error"))
-        if avail / len(ev) >= RAMP_AVAIL_LIMIT or any_err / len(ev) >= RAMP_ANY_LIMIT:
+        avail_n = sum(1 for e in ev if e.get("status") in AVAIL_STATUSES
+                      or (not e.get("status") and any(k in (e.get("error_code") or "").lower()
+                                                      for k in NETWORK_CODES)))
+        if avail_n / len(ev) >= RAMP_AVAIL_LIMIT or any_err / len(ev) >= RAMP_ANY_LIMIT:
             halves += 1
     if halves:
         plan["backoff"] = round(0.5 ** halves, 3)
@@ -3278,7 +3288,10 @@ def run_alert(state_dir: Path, info: dict) -> dict | None:
     events = info.get("events") or []
     if not events:
         return {"level": "error", "reason": "run recorded no requests at all"}
-    avail = [e for e in events if e.get("status") in AVAIL_STATUSES]
+    avail = [e for e in events
+             if e.get("status") in AVAIL_STATUSES
+             or (not e.get("status") and any(k in (e.get("error_code") or "").lower()
+                                             for k in NETWORK_CODES))]
     if avail:
         codes: dict = {}
         for e in avail:
