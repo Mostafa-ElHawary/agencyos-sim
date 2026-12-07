@@ -815,15 +815,21 @@ def _reviewer_email(c: Company, actor: str) -> str | None:
     return first if first and first != actor else None
 
 
-def _seed_project(c: Company, rng: random.Random) -> tuple[str | None, str | None]:
-    """Prefer a real project that already exists; only create one if there is none."""
-    owner = _persona(c, "owner")
-    rows = _rows(c.call(owner, "GET", "/api/projects", label="seed_projects"), "projects", "items")
+def _seed_project(c: Company, rng: random.Random, viewer: str) -> tuple[str | None, str | None]:
+    """Pick a project the working persona can actually reach.
+
+    Projects are workspace-scoped: a project the owner sees is not necessarily in
+    the PM's data scope, and a task created there is refused with
+    "This project is outside your data scope". So list as the persona who will
+    work in the project, not as the owner.
+    """
+    rows = _rows(c.call(viewer, "GET", "/api/projects", label="seed_projects"), "projects", "items")
     plain = [p for p in rows if MARK not in (p.get("name") or "") and not p.get("isArchived")]
     pool = plain or rows
     if pool:
         proj = rng.choice(pool)
         return proj.get("id"), proj.get("clientAccountId") or proj.get("clientId")
+    # nothing visible: create one as this persona, else as the owner and hand it over
     if not c.clients:
         c.refresh_clients()
     client = rng.choice(c.clients)["id"]
@@ -832,8 +838,12 @@ def _seed_project(c: Company, rng: random.Random) -> tuple[str | None, str | Non
             "startDate": datetime.now(UTC).isoformat(),
             "endDate": (datetime.now(UTC) + timedelta(days=45)).isoformat(),
             "description": f"{TAG} simulated engagement", "tags": TAG}
-    out = c.call(owner, "POST", "/api/projects", body, write=True, label="seed_project")
-    return out["id"], client
+    creator = viewer if c.can(viewer, ("projects.create",)) else _persona(c, "owner")
+    out = c.call(creator, "POST", "/api/projects", body, write=True, label="seed_project")
+    pid = out.get("id")
+    if pid:
+        _ensure_members(c, pid, [viewer, _persona(c, "designer"), _persona(c, "copy"), _persona(c, "am")])
+    return pid, client
 
 
 def _ensure_members(c: Company, project_id: str, emails: list[str]) -> None:
@@ -913,7 +923,7 @@ def seed_company(c: Company, rng: random.Random) -> dict:
     pm, designer = _persona(c, "pm"), _persona(c, "designer")
     am, owner = _persona(c, "am"), _persona(c, "owner")
     finance, sales, copy = _persona(c, "finance"), _persona(c, "sales"), _persona(c, "copy")
-    project_id, client_id = _seed_project(c, rng)
+    project_id, client_id = _seed_project(c, rng, pm)
     out["project"] = project_id
     if not project_id:
         out["blocked"].append("projects: could not create or find a project")
@@ -926,17 +936,27 @@ def seed_company(c: Company, rng: random.Random) -> dict:
     reviewer = _reviewer_email(c, designer)
     task_ids = []
     for state in SEED_TASK_STATES:
-        tid = _seed_task(c, rng, project_id, state, designer, pm, reviewer)
+        try:
+            tid = _seed_task(c, rng, project_id, state, designer, pm, reviewer)
+        except SimError as e:
+            out["blocked"].append(f"task {state}: {e}")
+            break
         if tid:
             task_ids.append((state, tid))
     out["created"]["tasks"] = len(task_ids)
 
     for state in SEED_CONTENT_STATES:
-        try:
-            _seed_content(c, rng, project_id, client_id, state, am)
-        except SimError as e:
-            out["blocked"].append(f"content {state}: {e}")
-            break
+        made = None
+        for creator in dict.fromkeys([am, pm]):
+            try:
+                made = _seed_content(c, rng, project_id, client_id, state, creator)
+                break
+            except SimError as e:
+                last = e
+        if made:
+            continue
+        out["blocked"].append(f"content {state}: {last}")
+        break
     for state in SEED_LEAD_STATES:
         try:
             _seed_lead(c, rng, state, sales)
