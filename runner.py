@@ -404,11 +404,11 @@ class Company:
         return ""
 
     def call(self, email: str, method: str, path: str, payload=None, *, write=False, label=None, soft=False,
-             obj=None):
+             obj=None, detail=None):
         return self.api.request(method, path, token=self.token(email),
                                 agency=self.agency, payload=payload, write=write, label=label, soft=soft,
                                 actor=email, role=self.role_of(email), obj=obj or _obj_from(payload),
-                                name=self.name_of(email))
+                                name=self.name_of(email), detail=detail)
 
     def refresh_members(self) -> None:
         owner = self.personas[0]["email"]
