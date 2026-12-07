@@ -348,6 +348,7 @@ class Company:
         self.members: dict[str, str] = {}      # email -> userId
         self.member_names: dict[str, str] = {}  # email -> display name the app returned
         self.member_roles: dict[str, str] = {}  # email -> role name the app returned
+        self._project_clients: dict[str, str] = {}  # project id -> the client it belongs to
         self._tokens: dict[str, str] = {}
         self._perms: dict[str, set[str]] = {}   # email -> permissions from /api/identity/context
         self.agency: str | None = None
@@ -441,6 +442,27 @@ class Company:
     def refresh_clients(self) -> None:
         out = self.call(self.personas[0]["email"], "GET", "/api/crm/clients", label="clients") or {}
         self.clients = out.get("clients", [])
+
+    def client_of_project(self, project_id: str | None) -> str | None:
+        """The client the project itself belongs to, read from the app.
+
+        Content and invoices must name the project's own client; a client id
+        picked separately produces a write the database refuses.
+        """
+        if not project_id:
+            return None
+        if not self._project_clients:
+            try:
+                rows = _rows(self.call(self.personas[0]["email"], "GET", "/api/projects",
+                                       label="projects_for_client"), "projects", "items")
+                for row in rows:
+                    pid = str(row.get("id") or "")
+                    cid = row.get("clientAccountId") or row.get("clientId")
+                    if pid and cid:
+                        self._project_clients[pid] = str(cid)
+            except SimError:
+                pass
+        return self._project_clients.get(str(project_id))
 
     def user_id(self, email: str) -> str:
         if email not in self.members:
@@ -606,7 +628,12 @@ def act_create_content(c: Company, p: dict, bag: dict, rng: random.Random):
         "projectId": bag.get("project"),
         "dueDate": (datetime.now(UTC) + timedelta(days=rng.randint(1, 7))).isoformat(),
     }
-    out = c.call(p["email"], "POST", "/api/content", body, write=True, label="create_content")
+    body["clientId"] = c.client_of_project(bag.get("project")) or body.get("clientId")
+    try:
+        out = c.call(p["email"], "POST", "/api/content", body, write=True, label="create_content",
+                     detail=json.dumps(body)[:300])
+    except SimError as e:
+        raise SimError(f"{e} | sent {json.dumps(body)[:300]}")
     bag["content"] = out["id"]
     return out["id"]
 
@@ -650,7 +677,12 @@ def act_create_invoice(c: Company, p: dict, bag: dict, rng: random.Random):
         "notes": f"{TAG} simulated invoice",
         "items": [{"description": f"{TAG} retainer", "quantity": 1, "unitPrice": amount}],
     }
-    out = c.call(p["email"], "POST", "/api/finance/invoices", body, write=True, label="create_invoice")
+    body["clientAccountId"] = c.client_of_project(bag.get("project")) or body.get("clientAccountId")
+    try:
+        out = c.call(p["email"], "POST", "/api/finance/invoices", body, write=True,
+                     label="create_invoice", detail=json.dumps(body)[:300])
+    except SimError as e:
+        raise SimError(f"{e} | sent {json.dumps(body)[:300]}")
     bag["invoice"] = out["id"]
     bag["invoice_total"] = out.get("total", amount)
     return out["id"]
@@ -1115,7 +1147,12 @@ def _seed_content(c: Company, rng: random.Random, project_id: str, client_id: st
             "platform": rng.choice(["Facebook", "Instagram", "LinkedIn"]),
             "clientId": client_id, "projectId": project_id,
             "dueDate": (datetime.now(UTC) + timedelta(days=rng.randint(1, 7))).isoformat()}
-    out = c.call(creator, "POST", "/api/content", body, write=True, label="seed_content")
+    body["clientId"] = c.client_of_project(project_id) or body.get("clientId")
+    try:
+        out = c.call(creator, "POST", "/api/content", body, write=True, label="seed_content",
+                     detail=json.dumps(body)[:300])
+    except SimError as e:
+        raise SimError(f"{e} | sent {json.dumps(body)[:300]}")
     cid = out.get("id")
     if not cid:
         return None
@@ -1211,18 +1248,19 @@ def seed_company(c: Company, rng: random.Random) -> dict:
             out["blocked"].append(f"time entry: {e}")
             break
 
-    # invoices are known-broken until the deploy applies migrations: record, do not fake
-    try:
-        c.call(inv_by or am, "POST", "/api/finance/invoices",
-               {"clientAccountId": client_id, "projectId": project_id, "taxRate": 14,
+    # an invoice must name the project's own client, or the write is refused
+    inv_body = {"clientAccountId": c.client_of_project(project_id) or client_id,
+                "projectId": project_id, "taxRate": 14,
                 "currency": c.currency, "issueDateUtc": datetime.now(UTC).isoformat(),
                 "dueDateUtc": (datetime.now(UTC) + timedelta(days=14)).isoformat(),
                 "notes": f"{TAG} simulated invoice",
-                "items": [{"description": f"{TAG} retainer", "quantity": 1, "unitPrice": 5000}]},
-               write=True, label="seed_invoice", soft=True)
+                "items": [{"description": f"{TAG} retainer", "quantity": 1, "unitPrice": 5000}]}
+    try:
+        c.call(inv_by or am, "POST", "/api/finance/invoices", inv_body,
+               write=True, label="seed_invoice", detail=json.dumps(inv_body)[:300])
         out["created"]["invoice"] = 1
     except SimError as e:
-        out["blocked"].append(f"invoice create: {e}")
+        out["blocked"].append(f"invoice create: {e} | sent {json.dumps(inv_body)[:300]}")
 
     # what each persona now sees on their screen
     screens = {
