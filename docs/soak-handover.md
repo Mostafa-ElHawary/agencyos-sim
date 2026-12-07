@@ -1,86 +1,59 @@
 # Soak handover
 
-Written 2026-12-07 21:40 Cairo, by the task agent that built this harness. It expires
-2026-12-08 15:38 Cairo. This file is what a fresh agent needs to keep the soak running.
+Written 2026-12-07 23:25 Cairo by the task agent that built this harness. That agent
+expires 2026-12-08 15:38 Cairo, and its hourly wake dies with it. Read this file before
+touching anything.
 
-## What runs
+## Status right now (read this first)
+
+- The GitHub cron has NEVER fired. From the moment it landed on main (16:07Z) through five
+  hourly boundaries (17:00Z, 18:00Z, 19:00Z, 20:00Z, 21:00Z) the workflow recorded zero
+  runs with `event=schedule`, while every dispatch ran green.
+- Two registration levers were tried and both did nothing: disable then enable through the
+  API (204/204, the record's updated_at moved to 19:11:35Z), and an empty commit
+  `22a0b96 re-register schedule` pushed to main. Do not spend more time on registration
+  attempts. It is GitHub's side.
+- Consequence: every hourly soak is a manual dispatch. That is the normal operating mode
+  until a real `event=schedule` run appears in the list.
+- `SIM_COVER` is `rotate` and must stay there until Main says PhotoCraft is wrapped and
+  gives the go for ten companies.
+
+## Repo and workflow
 
 - Repo `Mostafa-ElHawary/agencyos-sim`, default branch `main`, public.
-- Workflow `sim`, id `443862568`, path `.github/workflows/sim.yml`.
-  - `burst` job: the soak. Hourly cron `0 * * * *` runs the step "Scheduled soak (hourly)";
-    a `workflow_dispatch` runs the "Live soak" step instead.
-  - `daily` job: cron `10 5 * * *` (07:10 Cairo), the daily rollup that commits.
-- Per-run output: `reports/<UTC date>/<run id>/run-report.md`, uploaded as the workflow
-  artifact `sim-run-<run id>`, appended to the Notion page, and printed into the step summary.
-- Notion page: id `42f4ae42-06f8-81ee-85ca-fdba08667cd4`,
-  https://app.notion.com/p/AgencyOS-simulation-reports-42f4ae4206f881ee85cafdba08667cd4
+- Workflow `sim`, id `443862568`, file `.github/workflows/sim.yml`.
+  - Job `burst`: the soak. The hourly step is named "Scheduled soak (hourly)" and only runs
+    for `github.event.schedule == '0 * * * *'`; a dispatch runs the "Live soak" step.
+  - Job `daily`: cron `10 5 * * *` (07:10 Cairo), the only job that commits.
+  - Concurrency group `sim-burst`, `cancel-in-progress: false`: a second dispatch queues
+    behind the running one instead of overlapping it.
+- The state directory rides in the Actions cache (`key sim-state-<run id>`,
+  `restore-keys: sim-state-`). It carries the run history the ramp and the previous-run
+  comparison read. If that cache is lost, the ramp falls back to its 200 baseline.
 
-## The one switch
+## The hourly dispatch (manual, every hour at :02 Cairo)
 
-`SIM_COVER` is a repo Actions variable read by the scheduled step, and `cover` is the
-matching dispatch input. `rotate` (default) drives a slice of the ten companies per run,
-sized by the budget. `all` drives every company in every run.
+    T=$(cat <vault path>)          # see Vault items below
+    curl -s -X POST -H "Authorization: Bearer $T" -H "Accept: application/vnd.github+json" \
+      https://api.github.com/repos/Mostafa-ElHawary/agencyos-sim/actions/workflows/443862568/dispatches \
+      -d '{"ref":"main","inputs":{"mode":"live","duration":"240","max_requests":"600","workers":"6","profile":"workday"}}'
 
-Switch with one API call, no commit:
+The vault file lands in the workspace box, not the tools box, so every GitHub call is curl
+from the workspace box. Delete the copy when the check is done. A run takes about 2-4
+minutes; the budget of 60 usually exhausts before the 240 s window.
 
-    PUT /repos/Mostafa-ElHawary/agencyos-sim/actions/variables/SIM_COVER   {"name":"SIM_COVER","value":"all"}
+Check for a scheduled run first, every hour:
 
-Measured at ten companies (2026-12-07, dispatch 47901101391): 220 requests, 90 writes,
-10 episodes, 211 s wall at 4 workers, p50 403 ms, p95 601 ms, no 429 or 5xx.
-The budget floor scales to 22 requests per company, so 220 for ten; the workday curve
-cannot lift it above that until the row count roughly doubles.
+    GET /repos/Mostafa-ElHawary/agencyos-sim/actions/workflows/443862568/runs?event=schedule&per_page=5
 
-## Vault items (never printed, never committed)
+If `total_count` is above 0, GitHub is finally firing: report that run's id, created_at,
+conclusion and notion status, and stop dispatching.
 
-- `GitHub token (AgencyOS PRs)`: pushes to agencyos-sim and calls api.github.com.
-  Copy it with `tools vault write-file --name "GitHub token (AgencyOS PRs)" --key password
-  --return-channel whatsapp --json`, use the returned path from the workspace box, delete
-  the copy when done. The `tools` box cannot reach it, so GitHub calls are made with curl
-  from the workspace box.
-- `Notion integration token (sim reports)`: read the page blocks. Same procedure.
-- Repo secrets already set: BREVO_API_KEY, NOTION_PAGE_ID, NOTION_TOKEN, REPORTS_SENDER,
-  SIM_PASSWORD. `SLACK_WEBHOOK_URL` is still absent, so a failed run only reaches the
-  workflow summary.
+## The wake
 
-## Each hourly check
-
-1. Look for a scheduled run:
-   `GET /repos/Mostafa-ElHawary/agencyos-sim/actions/workflows/443862568/runs?event=schedule&per_page=5`
-2. If one exists: report its id, created_at, conclusion, the hourly step, the artifact's
-   `run.json` (budget, workers, row_counts, notion) and whether the Notion block landed.
-   Then stop dispatching.
-3. If none: dispatch the hour's soak, then read the artifact:
-
-    POST /repos/Mostafa-ElHawary/agencyos-sim/actions/workflows/443862568/dispatches
-    {"ref":"main","inputs":{"mode":"live","duration":"240","max_requests":"600","workers":"6","profile":"workday"}}
-
-## Cron history
-
-The cron was added to main at 16:07-16:08Z on 2026-12-07 and never fired for three hours.
-GitHub's workflow record stayed frozen at its creation time (08:13Z) while the file changed
-five times, so GitHub was scheduling from a stale copy that had only `workflow_dispatch`.
-Disabling and re-enabling the workflow through the API refreshed the record (updated_at
-moved to 19:11:35Z). If the schedule goes quiet again, that is the first thing to check:
-compare the workflow record's `updated_at` with the last commit that touched the file.
-
-## Open questions
-
-- The permission model: an Account Manager lacks `projects.update` and `content.publish`,
-  a Copywriter lacks `projects.create` and `projects.update`, and `hr.view` is granted but
-  `GET /api/hr/employees` still answers 403. Waiting on the user.
-- Invoice and expense row counts are lower bounds: `/api/finance/invoices` answers with a
-  fixed 10-row page and ignores page and pageSize.
-
-## Switch state
-
-SIM_COVER is `rotate` and stays there until Main says PhotoCraft is wrapped and gives the
-go. Then flip it to `all` in one call and report the first scheduled run after that.
-
-## The hourly wake
-
-Wake id `wakeschedule-01M98YSES58ANAS3Q9W2JYMH20`, cron `2 * * * *` (every hour at :02
-Cairo), threshold 5 minutes. It was created by the task agent that expires 2026-12-08
-15:38 Cairo, so a fresh agent must create its own with the same prompt:
+The hourly dispatch is driven by wake `wakeschedule-01M98YSES58ANAS3Q9W2JYMH20`,
+cron `2 * * * *` (every hour at :02 Cairo), threshold 5 minutes. It dies with its task agent,
+so a replacement agent must create its own with this prompt:
 
     Hourly soak slot (agencyos-sim). Do these in order.
 
@@ -93,18 +66,78 @@ Cairo), threshold 5 minutes. It was created by the task agent that expires 2026-
        "schedule": report the first one's id, created_at and conclusion, plus whether its
        run.json showed notion status 200, then stop dispatching and delete this wake.
 
-    3. If there is still no scheduled run: if no "re-register schedule" empty commit has
-       been made, make one and push it; dispatch this hour's soak with the body above;
-       poll to completion; read the artifact run.json; report the run id, conclusion,
-       requests/writes/errors, budget vs budget_from_curve, workers, row_counts and notion
-       status. A few lines only: say what is new or wrong.
+    3. If there is still no scheduled run: dispatch this hour's soak with the body above,
+       poll it to completion, read the artifact sim-run-<id>/run.json, and report the run
+       id, conclusion, requests/writes/errors, budget vs budget_from_curve, workers,
+       row_counts and notion status. A few lines only: say what is new or wrong.
 
-## Dispatch recipe
+## The one switch (ten companies)
 
-    T=$(cat <vault path>)
-    curl -s -X POST -H "Authorization: Bearer $T" -H "Accept: application/vnd.github+json" \
-      https://api.github.com/repos/Mostafa-ElHawary/agencyos-sim/actions/workflows/443862568/dispatches \
-      -d '{"ref":"main","inputs":{"mode":"live","duration":"240","max_requests":"600","workers":"6","profile":"workday"}}'
+`SIM_COVER` is a repo Actions variable read by the scheduled step; `cover` is the matching
+dispatch input. `rotate` (current) drives a slice of the ten companies per run, sized by the
+budget. `all` drives every company in every run. Switching is one API call, no commit:
 
-The vault file lands in the workspace box, not the tools box, so every GitHub call is curl
-from the workspace box. Delete the copy when the check is done.
+    PUT /repos/Mostafa-ElHawary/agencyos-sim/actions/variables/SIM_COVER   {"name":"SIM_COVER","value":"all"}
+
+Measured at ten companies (dispatch 47901101391, 2026-12-07): 220 requests, 90 writes,
+10 episodes, 211 s wall at 4 workers, p50 403 ms, p95 601 ms, no 429 and no 5xx, Notion 200.
+The budget floor scales to 22 requests per company (220 for ten); the workday curve cannot
+lift it above that until the row count roughly doubles, and the ramp raises the ceiling to
+its 600 cap as rows grow. Per hour that is 220 requests and ~90 writes; per day ~5,280 and
+~2,160. Today's rotate profile is 60 requests and ~21 writes an hour.
+
+## Notion
+
+- Page id `42f4ae42-06f8-81ee-85ca-fdba08667cd4`,
+  https://app.notion.com/p/AgencyOS-simulation-reports-42f4ae4206f881ee85cafdba08667cd4
+- Every live run appends one `heading_3` "SIM run <id>" plus the report body: summary
+  lines, a per-company table when more than one company ran, module totals, per-endpoint
+  latency against the previous run, status mix, failures, row counts and host limits.
+  One block per run, not one per company.
+- The page must be shared with the integration, or the append returns 404 object_not_found
+  while the run itself still succeeds. `run.json` carries `notion: {"status": 200}` when it
+  landed.
+
+## Vault items (never printed, never committed)
+
+- `GitHub token (AgencyOS PRs)`: pushes to agencyos-sim and calls api.github.com.
+  `tools vault write-file --name "GitHub token (AgencyOS PRs)" --key password
+  --return-channel whatsapp --json`, use the returned path from the workspace box, delete
+  the copy afterwards.
+- `Notion integration token (sim reports)`: read the page blocks. Same procedure.
+- Repo secrets already set: BREVO_API_KEY, NOTION_PAGE_ID, NOTION_TOKEN, REPORTS_SENDER,
+  SIM_PASSWORD. `SLACK_WEBHOOK_URL` is still absent, so a failed run only reaches the
+  workflow summary; the Notion append still happens.
+
+## Reading a run
+
+    GET  /repos/Mostafa-ElHawary/agencyos-sim/actions/runs/<id>/artifacts
+    curl -sL -H "Authorization: Bearer $T" -o a.zip .../actions/artifacts/<artifact id>/zip
+    unzip -q a.zip -d out     # out/<UTC date>/<run id>/{run.json,run-report.md,narrative.md,alert.json,meta.json}
+
+`run.json` fields worth reading: `cover`, `budget`, `budget_floor`, `budget_from_curve`,
+`weight`, `workers`, `ramp`, `mix_episodes`, `agencies_touched`, `row_counts`,
+`row_counts_partial`, `row_counts_source`, `notion`, `alert`, `summary`, `events`.
+
+## Known-good responses, and what is a regression
+
+- `403 FORBIDDEN` with a `permission` field, on a persona that should not hold it: a role
+  refusal, expected, narrated in the report, does not page.
+- `409` on `POST /api/projects/{id}/members`: the member is already on the project,
+  idempotent.
+- `400` "The total hours for one day cannot exceed 24" on a time entry: the harness logging
+  past a real cap, expected.
+- The DateTime offset defect was fixed and served from 2026-12-07 18:53 EET (main
+  af4945900). A 500 on `POST /api/content`, `POST /api/finance/invoices` or
+  `POST /api/finance/expenses` after that moment is a regression and should page.
+- Row counts come from the app's list endpoints because the workflow has no database
+  credentials. `/api/finance/invoices` answers with a fixed 10-row page and ignores page
+  and pageSize, so its count is a lower bound shown as `>=` and kept out of the total.
+
+## Open questions for the user
+
+- The permission model: an Account Manager lacks `projects.update` and `content.publish`, a
+  Copywriter lacks `projects.create` and `projects.update`, a Finance Manager lacks
+  `content.view`, and `hr.view` is granted but `GET /api/hr/employees` still answers 403.
+- Whether invoice and expense counts can be exposed with a real total instead of a fixed
+  page.
