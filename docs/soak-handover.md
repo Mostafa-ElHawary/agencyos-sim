@@ -104,3 +104,7 @@ unzip -q a.zip -d out     # out/<UTC date>/<run id>/{run.json,run-report.md,narr
 
 - The permission model: an Account Manager lacks `projects.update` and `content.publish`, a Copywriter lacks `projects.create` and `projects.update`, a Finance Manager lacks `content.view`, and `hr.view` is granted but `GET /api/hr/employees` still answers 403.
 - Whether invoice and expense counts can be exposed with a real total instead of a fixed page.
+
+## The same document on Notion
+
+This page is also published in Notion, under the simulation reports page: https://app.notion.com/p/Soak-handover-42f4ae4206f881028e08c6b2b1516ed2
