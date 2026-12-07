@@ -925,32 +925,17 @@ def build_episode(c: Company, rng: random.Random) -> list[tuple[str, str]]:
     steps = [((k if k in personas else fallback), a) for k, a in steps]
     if rng.random() < 0.25:
         steps.append((rng.choice(list(personas)), "read"))
-    # Route every step to a persona the app actually lets do it. A step nobody can
-    # do is dropped instead of being sent as a guaranteed 403.
-    routed: list[tuple[str, str]] = []
-    for key, action in steps:
-        chosen = None
-        for cand in [key] + [k for k in PERSONA_ORDER if k != key]:
-            if cand in personas and c.can(personas[cand]["email"], ACTION_PERMS.get(action, ())):
-                chosen = cand
-                break
-        if chosen:
-            if chosen != key:
-                note_finding(f"step '{action}' is authored for {key} but ran as {chosen}: "
-                             f"{key} does not hold {', '.join(ACTION_PERMS.get(action, ()))}")
-                note_permission_gap(
-                    f"{key} cannot {action.replace('_', ' ')} here (no "
-                    f"{', '.join(ACTION_PERMS.get(action, ()))}); the step ran as {chosen}")
-            routed.append((chosen, action))
-        else:
-            note_permission_gap(f"no persona in {c.name} holds "
-                                f"{', '.join(ACTION_PERMS.get(action, ()))}, so "
-                                f"{action.replace('_', ' ')} was skipped")
-    return routed
+    # No re-routing: the step stays with the persona the workflow authored, and
+    # run_episode has the owner grant the permission for that step and take it
+    # back straight after. That is the company's own model, exercised as written.
+    return steps
 
 
 def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> int:
+    """One company story, with each step's permission granted for the step and
+    revoked after it, instead of the step being moved to whoever holds it."""
     personas = {p["key"]: p for p in c.personas}
+    owner = c.personas[0]["email"]
     steps = build_episode(c, rng)
     bag: dict = {"_members": [personas[k]["email"] for k, _ in steps]}
     done = 0
@@ -958,7 +943,24 @@ def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> i
         if not REC.budget_left():
             break
         p = personas[key]
+        email = p["email"]
         impl = ACTIONS[action]
+        need = ACTION_PERMS.get(action, ())
+        granted: str | None = None
+        override = ""
+        if need and email != owner and not c.can(email, need):
+            perm = need[0]
+            uid = c.user_id(email)
+            override = f"/api/tenant/agencies/{c.agency}/team-members/{uid}/permission-overrides"
+            if uid:
+                try:
+                    c.call(owner, "PUT", override, {"granted": [perm], "denied": []},
+                           write=True, label="episode_grant")
+                    c._perms.pop(email, None)
+                    granted = perm
+                except SimError as e:
+                    note_permission_gap(f"{c.name}: the owner could not grant {perm} to {key} "
+                                        f"for {action.replace('_', ' ')}: {str(e)[:160]}")
         try:
             impl(c, p, bag, rng)
             done += 1
@@ -968,6 +970,15 @@ def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> i
             REC.add(endpoint=f"runner {action}", status=0, ms=0, error="runner_exception",
                     error_code="runner_exception", write=False, cold=False, label=action,
                     response=scrub(traceback.format_exc(limit=1)))
+        finally:
+            if granted:
+                try:
+                    c.call(owner, "PUT", override, {"granted": [], "denied": []},
+                           write=True, label="episode_revoke")
+                    c._perms.pop(email, None)
+                except SimError as e:
+                    note_finding(f"{c.name}: the override granted to {key} for "
+                                 f"{action.replace('_', ' ')} could not be cleared: {str(e)[:160]}")
         time.sleep(rng.uniform(*think))
     return done
 
