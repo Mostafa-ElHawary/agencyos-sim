@@ -1,0 +1,28 @@
+{
+  "run_id": "47782372277",
+  "run_number": "9",
+  "run_attempt": "1",
+  "workflow": "sim",
+  "job": "daily",
+  "event": "workflow_dispatch",
+  "mode": "report",
+  "ref": "main",
+  "sha": "ec8c712b5ceb1d30ac1400d0c5a1a9c310f5e8c3",
+  "written_at": "2026-12-07T08:39:41.739322+00:00",
+  "files": [
+    "alert.json",
+    "alert.md",
+    "report.json",
+    "report.md"
+  ],
+  "alert_count": 7,
+  "alerts": [
+    "new error: POST /api/crm/leads | 403 | FORBIDDEN (x2)",
+    "new error: POST /api/finance/invoices | 403 | FORBIDDEN (x3)",
+    "new error: POST /api/projects | 403 | FORBIDDEN (x5)",
+    "new error: GET /api/finance/invoices | 403 | FORBIDDEN (x2)",
+    "new error: GET /api/dashboard/owner | 403 | FORBIDDEN (x1)",
+    "new error: POST /api/tasks/{id}/comments | 403 | FORBIDDEN (x1)",
+    "new error: GET /api/reports/monthly | 403 | FORBIDDEN (x1)"
+  ]
+}
