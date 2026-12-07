@@ -1,19 +1,24 @@
 {
   "company": "Nile & Co. Creative",
   "agency_number": 1,
+  "size": "large",
   "currency": "EGP",
   "timezone": "Africa/Cairo",
   "flow": ["delivery", "content", "finance", "crm", "time"],
+  "chain": "Large agency: account manager opens the work, project manager plans it, specialists do it, review and approval are separate gates held by different people, finance bills it, sales runs the pipeline alongside.",
   "personas": [
     { "key": "owner",    "email": "owner@agency001.test", "role": "Owner" },
     { "key": "gm",       "email": "s0x1@agency001.test",  "role": "General Manager" },
-    { "key": "pm",       "email": "s2x1@agency001.test",  "role": "Project Manager",
-      "with": ["s6x1@agency001.test", "s7x1@agency001.test"] },
+    { "key": "ops",      "email": "s1x1@agency001.test",  "role": "Operations Manager" },
+    { "key": "pm",       "email": "s2x1@agency001.test",  "role": "Project Manager", "with": ["s6x1@agency001.test", "s7x1@agency001.test"] },
+    { "key": "pm2",      "email": "s2x2@agency001.test",  "role": "Project Manager" },
     { "key": "am",       "email": "s3x1@agency001.test",  "role": "Account Manager" },
+    { "key": "am2",      "email": "s3x2@agency001.test",  "role": "Account Manager" },
     { "key": "designer", "email": "s6x1@agency001.test",  "role": "Designer" },
     { "key": "copy",     "email": "s7x1@agency001.test",  "role": "Copywriter" },
     { "key": "finance",  "email": "s4x1@agency001.test",  "role": "Finance Manager" },
-    { "key": "sales",    "email": "s10x1@agency001.test", "role": "Sales" }
+    { "key": "sales",    "email": "s10x1@agency001.test", "role": "Sales" },
+    { "key": "client",   "email": "paebcab6a@portal001.test", "role": "Client", "client_company": "Aswan Group 12" }
   ],
-  "notes": "Personas are real seeded accounts from the accounts sheet (Accounts tab, agency 1). Emails are fictional .test addresses; the shared password lives in the repo secret SIM_PASSWORD."
+  "notes": "Large agency, 12 people across 8 roles. Personas are real seeded accounts (accounts sheet, agency 1). The shared password lives in the repo secret SIM_PASSWORD."
 }
