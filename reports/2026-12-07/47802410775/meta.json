@@ -1,0 +1,34 @@
+{
+  "run_id": "47802410775",
+  "run_number": "11",
+  "run_attempt": "1",
+  "workflow": "sim",
+  "job": "burst",
+  "event": "workflow_dispatch",
+  "mode": "live",
+  "ref": "main",
+  "sha": "ace98be8d6af8f630a74b44f2da7ce6840b9451c",
+  "written_at": "2026-12-07T10:42:12.177754+00:00",
+  "files": [
+    "alert.json",
+    "alert.md",
+    "run.json"
+  ],
+  "alert_count": 14,
+  "alerts": [
+    "new error: POST /api/crm/leads | 403 | FORBIDDEN (x2)",
+    "new error: POST /api/finance/invoices | 403 | FORBIDDEN (x3)",
+    "new error: POST /api/projects | 403 | FORBIDDEN (x5)",
+    "new error: GET /api/finance/invoices | 403 | FORBIDDEN (x2)",
+    "new error: GET /api/dashboard/owner | 403 | FORBIDDEN (x1)",
+    "new error: POST /api/tasks/{id}/comments | 403 | FORBIDDEN (x15)",
+    "new error: GET /api/reports/monthly | 403 | FORBIDDEN (x1)",
+    "new error: POST /api/content | 400 | Bad Request (x1)",
+    "new error: POST /api/finance/invoices | 500 | Internal Server Error (x9)",
+    "new error: GET /api/content/kanban | 403 | FORBIDDEN (x2)",
+    "new error: POST /api/timetracking/entries | 403 | Forbidden (x10)",
+    "new error: GET /api/tasks | 403 | FORBIDDEN (x2)",
+    "new error: POST /api/content | 500 | Internal Server Error (x4)",
+    "new error: GET /api/content/approvals/queue | 403 | FORBIDDEN (x1)"
+  ]
+}

@@ -1,0 +1,439 @@
+{
+  "generated_at": "2026-12-07T10:42:12.176618+00:00",
+  "window_hours": 24,
+  "bursts": 5,
+  "requests": 610,
+  "writes": 227,
+  "error_rate": 0.095,
+  "cold_starts": 0,
+  "endpoints": {
+    "POST /api/identity/auth/login": {
+      "n": 61,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 680,
+      "p95": 909,
+      "p99": 1012,
+      "max": 1099,
+      "cold": 0
+    },
+    "GET /api/identity/context": {
+      "n": 67,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 496,
+      "p95": 662,
+      "p99": 712,
+      "max": 1034,
+      "cold": 0
+    },
+    "GET /api/mentions/members": {
+      "n": 94,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 487,
+      "p95": 577,
+      "p99": 637,
+      "max": 657,
+      "cold": 0
+    },
+    "GET /api/crm/clients": {
+      "n": 28,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 696,
+      "p95": 829,
+      "p99": 884,
+      "max": 884,
+      "cold": 0
+    },
+    "POST /api/crm/leads": {
+      "n": 27,
+      "errors": 2,
+      "error_rate": 0.074,
+      "p50": 503,
+      "p95": 603,
+      "p99": 679,
+      "max": 679,
+      "cold": 0
+    },
+    "GET /api/tasks": {
+      "n": 36,
+      "errors": 2,
+      "error_rate": 0.056,
+      "p50": 519,
+      "p95": 1113,
+      "p99": 1143,
+      "max": 1143,
+      "cold": 0
+    },
+    "POST /api/finance/invoices": {
+      "n": 12,
+      "errors": 12,
+      "error_rate": 1.0,
+      "p50": 511,
+      "p95": 550,
+      "p99": 666,
+      "max": 666,
+      "cold": 0
+    },
+    "POST /api/projects": {
+      "n": 30,
+      "errors": 5,
+      "error_rate": 0.167,
+      "p50": 552,
+      "p95": 849,
+      "p99": 853,
+      "max": 853,
+      "cold": 0
+    },
+    "GET /api/dashboard/owner": {
+      "n": 10,
+      "errors": 1,
+      "error_rate": 0.1,
+      "p50": 629,
+      "p95": 1221,
+      "p99": 1221,
+      "max": 1221,
+      "cold": 0
+    },
+    "POST /api/tasks": {
+      "n": 16,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 548,
+      "p95": 567,
+      "p99": 677,
+      "max": 677,
+      "cold": 0
+    },
+    "GET /api/projects": {
+      "n": 19,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 530,
+      "p95": 587,
+      "p99": 592,
+      "max": 592,
+      "cold": 0
+    },
+    "GET /api/finance/invoices": {
+      "n": 8,
+      "errors": 2,
+      "error_rate": 0.25,
+      "p50": 515,
+      "p95": 706,
+      "p99": 706,
+      "max": 706,
+      "cold": 0
+    },
+    "GET /api/content/approvals/queue": {
+      "n": 25,
+      "errors": 1,
+      "error_rate": 0.04,
+      "p50": 512,
+      "p95": 787,
+      "p99": 1222,
+      "max": 1222,
+      "cold": 0
+    },
+    "GET /api/timetracking/entries": {
+      "n": 15,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 557,
+      "p95": 600,
+      "p99": 601,
+      "max": 601,
+      "cold": 0
+    },
+    "POST /api/tasks/{id}/status": {
+      "n": 26,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 512,
+      "p95": 603,
+      "p99": 848,
+      "max": 848,
+      "cold": 0
+    },
+    "POST /api/tasks/{id}/comments": {
+      "n": 15,
+      "errors": 15,
+      "error_rate": 1.0,
+      "p50": 522,
+      "p95": 539,
+      "p99": 550,
+      "max": 550,
+      "cold": 0
+    },
+    "GET /api/reports/monthly": {
+      "n": 3,
+      "errors": 1,
+      "error_rate": 0.333,
+      "p50": 501,
+      "p95": 633,
+      "p99": 633,
+      "max": 633,
+      "cold": 0
+    },
+    "POST /api/projects/{id}/members": {
+      "n": 33,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 521,
+      "p95": 547,
+      "p99": 652,
+      "max": 652,
+      "cold": 0
+    },
+    "GET /api/content/kanban": {
+      "n": 17,
+      "errors": 2,
+      "error_rate": 0.118,
+      "p50": 634,
+      "p95": 749,
+      "p99": 751,
+      "max": 751,
+      "cold": 0
+    },
+    "POST /api/content": {
+      "n": 5,
+      "errors": 5,
+      "error_rate": 1.0,
+      "p50": 523,
+      "p95": 596,
+      "p99": 596,
+      "max": 596,
+      "cold": 0
+    },
+    "POST /api/timetracking/entries": {
+      "n": 24,
+      "errors": 10,
+      "error_rate": 0.417,
+      "p50": 513,
+      "p95": 543,
+      "p99": 810,
+      "max": 810,
+      "cold": 0
+    },
+    "POST /api/tasks/{id}/submit-review": {
+      "n": 13,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 542,
+      "p95": 580,
+      "p99": 594,
+      "max": 594,
+      "cold": 0
+    },
+    "POST /api/tasks/{id}/review/decision": {
+      "n": 13,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 526,
+      "p95": 547,
+      "p99": 552,
+      "max": 552,
+      "cold": 0
+    },
+    "POST /api/tasks/{id}/complete": {
+      "n": 13,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 509,
+      "p95": 527,
+      "p99": 539,
+      "max": 539,
+      "cold": 0
+    }
+  },
+  "previous": {},
+  "deltas": {},
+  "top10_slowest": [
+    {
+      "endpoint": "GET /api/dashboard/owner",
+      "n": 10,
+      "errors": 1,
+      "error_rate": 0.1,
+      "p50": 629,
+      "p95": 1221,
+      "p99": 1221,
+      "max": 1221,
+      "cold": 0
+    },
+    {
+      "endpoint": "GET /api/tasks",
+      "n": 36,
+      "errors": 2,
+      "error_rate": 0.056,
+      "p50": 519,
+      "p95": 1113,
+      "p99": 1143,
+      "max": 1143,
+      "cold": 0
+    },
+    {
+      "endpoint": "POST /api/identity/auth/login",
+      "n": 61,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 680,
+      "p95": 909,
+      "p99": 1012,
+      "max": 1099,
+      "cold": 0
+    },
+    {
+      "endpoint": "POST /api/projects",
+      "n": 30,
+      "errors": 5,
+      "error_rate": 0.167,
+      "p50": 552,
+      "p95": 849,
+      "p99": 853,
+      "max": 853,
+      "cold": 0
+    },
+    {
+      "endpoint": "GET /api/crm/clients",
+      "n": 28,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 696,
+      "p95": 829,
+      "p99": 884,
+      "max": 884,
+      "cold": 0
+    },
+    {
+      "endpoint": "GET /api/content/approvals/queue",
+      "n": 25,
+      "errors": 1,
+      "error_rate": 0.04,
+      "p50": 512,
+      "p95": 787,
+      "p99": 1222,
+      "max": 1222,
+      "cold": 0
+    },
+    {
+      "endpoint": "GET /api/content/kanban",
+      "n": 17,
+      "errors": 2,
+      "error_rate": 0.118,
+      "p50": 634,
+      "p95": 749,
+      "p99": 751,
+      "max": 751,
+      "cold": 0
+    },
+    {
+      "endpoint": "GET /api/finance/invoices",
+      "n": 8,
+      "errors": 2,
+      "error_rate": 0.25,
+      "p50": 515,
+      "p95": 706,
+      "p99": 706,
+      "max": 706,
+      "cold": 0
+    },
+    {
+      "endpoint": "GET /api/identity/context",
+      "n": 67,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 496,
+      "p95": 662,
+      "p99": 712,
+      "max": 1034,
+      "cold": 0
+    },
+    {
+      "endpoint": "POST /api/crm/leads",
+      "n": 27,
+      "errors": 2,
+      "error_rate": 0.074,
+      "p50": 503,
+      "p95": 603,
+      "p99": 679,
+      "max": 679,
+      "cold": 0
+    }
+  ],
+  "new_errors": {
+    "POST /api/crm/leads | 403 | FORBIDDEN": {
+      "count": 2,
+      "sample": "{\"error\":\"FORBIDDEN\",\"permissions\":[\"clients.create\"]}"
+    },
+    "POST /api/finance/invoices | 403 | FORBIDDEN": {
+      "count": 3,
+      "sample": "{\"error\":\"FORBIDDEN\",\"message\":\"Your role does not allow this action.\",\"permission\":\"finance.create\"}"
+    },
+    "POST /api/projects | 403 | FORBIDDEN": {
+      "count": 5,
+      "sample": "{\"error\":\"FORBIDDEN\",\"message\":\"Your role does not allow this action.\",\"permission\":\"projects.create\"}"
+    },
+    "GET /api/finance/invoices | 403 | FORBIDDEN": {
+      "count": 2,
+      "sample": "{\"error\":\"FORBIDDEN\",\"message\":\"Your role does not allow this action.\",\"permission\":\"finance.view\"}"
+    },
+    "GET /api/dashboard/owner | 403 | FORBIDDEN": {
+      "count": 1,
+      "sample": "{\"error\":\"FORBIDDEN\",\"message\":\"Only the agency owner can open this dashboard.\"}"
+    },
+    "POST /api/tasks/{id}/comments | 403 | FORBIDDEN": {
+      "count": 15,
+      "sample": "{\"error\":\"FORBIDDEN\",\"message\":\"This task is outside your data scope.\"}"
+    },
+    "GET /api/reports/monthly | 403 | FORBIDDEN": {
+      "count": 1,
+      "sample": "{\"error\":\"FORBIDDEN\",\"message\":\"Your role does not allow this action.\",\"permission\":\"finance.view\"}"
+    },
+    "POST /api/content | 400 | Bad Request": {
+      "count": 1,
+      "sample": "{\"type\":\"https://httpstatuses.io/400\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"ClientId does not exist in this agency.\",\"message\":\"ClientId does not exist in this agency.\",\"instance\":{\"Value\":\"/api/content\",\"HasValue\":true}}"
+    },
+    "POST /api/finance/invoices | 500 | Internal Server Error": {
+      "count": 9,
+      "sample": "{\"type\":\"https://httpstatuses.io/500\",\"title\":\"Internal Server Error\",\"status\":500,\"detail\":\"An error occurred while saving the entity changes. See the inner exception for details.\",\"message\":\"An error occurred while saving the entity chang"
+    },
+    "GET /api/content/kanban | 403 | FORBIDDEN": {
+      "count": 2,
+      "sample": "{\"error\":\"FORBIDDEN\",\"message\":\"Your role does not allow this action.\",\"permission\":\"content.view\"}"
+    },
+    "POST /api/timetracking/entries | 403 | Forbidden": {
+      "count": 10,
+      "sample": "{\"type\":\"https://httpstatuses.io/403\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"Only members assigned to this task can log time on it.\",\"message\":\"Only members assigned to this task can log time on it.\",\"instance\":{\"Value\":\"/api/timetracki"
+    },
+    "GET /api/tasks | 403 | FORBIDDEN": {
+      "count": 2,
+      "sample": "{\"error\":\"FORBIDDEN\",\"message\":\"Your role does not allow this action.\",\"permission\":\"tasks.view\"}"
+    },
+    "POST /api/content | 500 | Internal Server Error": {
+      "count": 4,
+      "sample": "{\"type\":\"https://httpstatuses.io/500\",\"title\":\"Internal Server Error\",\"status\":500,\"detail\":\"An error occurred while saving the entity changes. See the inner exception for details.\",\"message\":\"An error occurred while saving the entity chang"
+    },
+    "GET /api/content/approvals/queue | 403 | FORBIDDEN": {
+      "count": 1,
+      "sample": "{\"error\":\"FORBIDDEN\",\"message\":\"Your role does not allow this action.\",\"permission\":\"content.view\"}"
+    }
+  },
+  "alerts": [
+    "new error: POST /api/crm/leads | 403 | FORBIDDEN (x2)",
+    "new error: POST /api/finance/invoices | 403 | FORBIDDEN (x3)",
+    "new error: POST /api/projects | 403 | FORBIDDEN (x5)",
+    "new error: GET /api/finance/invoices | 403 | FORBIDDEN (x2)",
+    "new error: GET /api/dashboard/owner | 403 | FORBIDDEN (x1)",
+    "new error: POST /api/tasks/{id}/comments | 403 | FORBIDDEN (x15)",
+    "new error: GET /api/reports/monthly | 403 | FORBIDDEN (x1)",
+    "new error: POST /api/content | 400 | Bad Request (x1)",
+    "new error: POST /api/finance/invoices | 500 | Internal Server Error (x9)",
+    "new error: GET /api/content/kanban | 403 | FORBIDDEN (x2)",
+    "new error: POST /api/timetracking/entries | 403 | Forbidden (x10)",
+    "new error: GET /api/tasks | 403 | FORBIDDEN (x2)",
+    "new error: POST /api/content | 500 | Internal Server Error (x4)",
+    "new error: GET /api/content/approvals/queue | 403 | FORBIDDEN (x1)"
+  ]
+}
