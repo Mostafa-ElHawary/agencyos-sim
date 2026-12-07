@@ -1,0 +1,113 @@
+name: sim
+
+# Two jobs on two schedules:
+#   burst  - every 15 minutes: a 5-minute live burst plus a timed read probe
+#   daily  - 05:10 UTC (07:10 Cairo): the daily report, delivered by email
+#
+# The daily weight curve lives in runner.py (HOURLY_WEIGHT, Africa/Cairo), so a
+# burst outside working hours is skipped inside the runner instead of in cron.
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+    - cron: "10 5 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "live | probe | seed | reset | report"
+        default: "live"
+      cap:
+        description: "seed mode request budget"
+        default: "40"
+      workers:
+        description: "parallel workers (10..50)"
+        default: "10"
+      duration:
+        description: "burst length in seconds"
+        default: "300"
+      max_requests:
+        description: "request budget per burst"
+        default: "120"
+
+concurrency:
+  group: sim-burst
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  SIM_BASE_URL: ${{ secrets.SIM_BASE_URL || 'https://agencyos-test.runasp.net' }}
+  SIM_PASSWORD: ${{ secrets.SIM_PASSWORD }}
+  BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
+  REPORTS_EMAIL: ${{ secrets.REPORTS_EMAIL || 'alhwarymostafa@gmail.com' }}
+  REPORTS_SENDER: ${{ secrets.REPORTS_SENDER }}
+  SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+jobs:
+  burst:
+    if: github.event.schedule != '10 5 * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      # State (rolling history used for the day-over-day report) rides in the
+      # Actions cache: one entry per run, restored by prefix, so no extra service.
+      - name: Restore simulation state
+        uses: actions/cache@v4
+        with:
+          path: state
+          key: sim-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            sim-state-
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Live burst
+        if: github.event_name == 'schedule' || inputs.mode == 'live'
+        run: |
+          python runner.py --mode live --all-scenarios \
+            --workers "${{ inputs.workers || 10 }}" \
+            --duration "${{ inputs.duration || 300 }}" \
+            --max-requests "${{ inputs.max_requests || 120 }}" \
+            --state-dir state --out run.json
+
+      - name: Timed read probe
+        if: github.event_name == 'schedule' || inputs.mode == 'probe'
+        run: |
+          python runner.py --mode probe --all-scenarios --rounds 2 \
+            --state-dir state --out probe.json
+
+      - name: Seed
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'seed'
+        run: |
+          python runner.py --mode seed --all-scenarios --cap "${{ inputs.cap || 40 }}" \
+            --state-dir state --out seed.json
+
+      - name: Reset (removes everything tagged SIM)
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'reset'
+        run: |
+          python runner.py --mode reset --all-scenarios --state-dir state --out reset.json
+          cat reset.json
+
+  daily:
+    if: github.event.schedule == '10 5 * * *' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'report')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore simulation state
+        uses: actions/cache@v4
+        with:
+          path: state
+          key: sim-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            sim-state-
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Daily report
+        run: python runner.py --mode report --hours 24 --state-dir state --print-markdown --out report.json
