@@ -52,6 +52,9 @@ on:
       cap:
         description: "seed mode request budget"
         default: "40"
+      cover:
+        description: "rotate (a slice of companies per run) | all (every company in every run)"
+        default: "rotate"
 
 concurrency:
   group: sim-burst
@@ -72,6 +75,10 @@ env:
   # run JSON says so; the repo copy still lands.
   NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
   NOTION_PAGE_ID: ${{ secrets.NOTION_PAGE_ID }}
+  # rotate: a slice of the ten companies per run, sized by the budget.
+  # all: every company in every run (the ten-company profile). Switching is one
+  # repo variable, SIM_COVER=all, with no code change and no commit.
+  SIM_COVER: ${{ vars.SIM_COVER || 'rotate' }}
 
 jobs:
   burst:
@@ -103,6 +110,7 @@ jobs:
           BUDGET_IN: ${{ inputs.max_requests || '0' }}
           WORKERS_IN: ${{ inputs.workers || '10' }}
           PROFILE: ${{ inputs.profile || 'workday' }}
+          COVER_IN: ${{ inputs.cover || 'rotate' }}
         run: |
           set -euo pipefail
           SOAK="${SOAK_MINUTES:-60}"
@@ -126,6 +134,7 @@ jobs:
             --workers "${WORKERS_IN:-10}" \
             --duration "$DURATION" \
             --max-requests "$BUDGET" \
+            --cover "${COVER_IN:-rotate}" \
             $EXTRA \
             --state-dir state --out run.json
 
@@ -137,6 +146,7 @@ jobs:
           # the baseline, up to 600, halved when the app looks unavailable.
           python runner.py --mode live --all-scenarios \
             --workers 6 --duration 240 --max-requests 600 \
+            --cover "${SIM_COVER:-rotate}" \
             --state-dir state --out run.json
           cat run-report.md >> "$GITHUB_STEP_SUMMARY" || true
           cat run-report.md

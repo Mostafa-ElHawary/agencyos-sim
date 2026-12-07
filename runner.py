@@ -273,7 +273,8 @@ class Api:
 
     def request(self, method: str, path: str, *, token=None, agency=None,
                 payload=None, label=None, write=False, cold=False, soft=False,
-                actor=None, role=None, obj=None, name=None, detail=None):
+                actor=None, role=None, obj=None, name=None, detail=None,
+                company=None):
         url = self.base + path
         headers = {"Accept": "application/json"}
         if token:
@@ -315,7 +316,7 @@ class Api:
         REC.add(endpoint=f"{method} {template_path(path)}", status=status, ms=ms,
                 error=err, error_code=code, write=write, cold=cold,
                 label=label or "", response=scrub(body) if err else "",
-                actor=actor or "", role=role or "", obj=obj or "",
+                actor=actor or "", role=role or "", obj=obj or "", company=company or "",
                 name=name or "", detail=detail or "")
         if err:
             raise SimError(f"{method} {path} -> {status} {code} {scrub(body, 160)}")
@@ -427,7 +428,7 @@ class Company:
         return self.api.request(method, path, token=self.token(email),
                                 agency=self.agency, payload=payload, write=write, label=label, soft=soft,
                                 actor=email, role=self.role_of(email), obj=obj or _obj_from(payload),
-                                name=self.name_of(email), detail=detail)
+                                name=self.name_of(email), detail=detail, company=self.name)
 
     def refresh_members(self) -> None:
         """Every person in the workspace, not just the first page.
@@ -1276,12 +1277,15 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
     plan = ramp_plan(Path(args.state_dir), rows_now)
     ceiling = min(plan["requests"], max(20, args.max_requests))
     from_curve = int(ceiling * weight)
-    REC.max_requests = max(LIVE_BUDGET_FLOOR, from_curve)
+    cover_all = getattr(args, "cover", "rotate") == "all"
+    budget_floor = (max(LIVE_BUDGET_FLOOR, PER_COMPANY_REQUESTS * len(companies))
+                    if cover_all else LIVE_BUDGET_FLOOR)
+    REC.max_requests = max(budget_floor, from_curve)
     info.update({"row_counts": counts_now, "ramp": plan, "ramp_ceiling": ceiling,
                  "row_counts_note": info_counts_note, "row_counts_source": count_source,
-                 "row_counts_partial": partial, "budget_floor": LIVE_BUDGET_FLOOR,
-                 "budget_from_curve": from_curve})
-    workers = max(LIVE_WORKER_FLOOR,
+                 "row_counts_partial": partial, "budget_floor": budget_floor,
+                 "budget_from_curve": from_curve, "cover": "all" if cover_all else "rotate"})
+    workers = max(LIVE_WORKER_FLOOR_ALL if cover_all else LIVE_WORKER_FLOOR,
                   min(args.workers, int(round(args.workers * max(weight, 0.2)))))
     info["workers"] = workers
     info["budget"] = REC.max_requests
@@ -1295,7 +1299,7 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
         n = len(seeds)
         start = len(read_history(Path(args.state_dir))) % n if n else 0
         order = [seeds[(start + i) % n] for i in range(n)]
-        allow = max(2, min(n, REC.max_requests // 8))
+        allow = n if cover_all else max(2, min(n, REC.max_requests // 8))
         for c, rng in order[:allow]:
             if not REC.budget_left():
                 break
@@ -3191,6 +3195,12 @@ RAMP_MIN_REQUESTS = 40
 # may only lift the busy hours: these floors hold every hour (decision 2026-12-07).
 LIVE_BUDGET_FLOOR = 60
 LIVE_WORKER_FLOOR = 2
+# What one company's profile episode costs in requests. A run that has to cover
+# every company needs at least this much per company, so the floor scales with
+# the number of companies instead of staying at 60 (measured 2026-12-07: 3
+# episodes plus bookkeeping took 60 requests, so ~18-22 each).
+PER_COMPANY_REQUESTS = 22
+LIVE_WORKER_FLOOR_ALL = 4
 RAMP_MAX_REQUESTS = 600
 RAMP_AVAIL_LIMIT = 0.05
 RAMP_ANY_LIMIT = 0.30
@@ -3320,6 +3330,27 @@ def run_report_markdown(info: dict, counts: dict | None = None,
              f"request budget {info.get('budget', '-')} at load weight {info.get('weight', '-')}",
              f"- latency across the run: p50 {p50}ms, p95 {p95}ms"
              + (f" (previous run p50 {pp50}ms, p95 {pp95}ms)" if prev_events else " (first run)")]
+    by_company: dict = {}
+    for e in events:
+        comp = e.get("company") or ""
+        if not comp:
+            continue
+        d = by_company.setdefault(comp, {"requests": 0, "writes": 0, "errors": 0, "ms": []})
+        d["requests"] += 1
+        d["writes"] += 1 if e.get("write") else 0
+        d["errors"] += 1 if e.get("error") else 0
+        d["ms"].append(int(e.get("ms") or 0))
+    if len(by_company) > 1:
+        lines.append("")
+        lines.append("## Companies exercised")
+        lines.append("")
+        lines.append("| company | requests | writes | errors | p50 | p95 |")
+        lines.append("|---|---|---|---|---|---|")
+        for comp, d in sorted(by_company.items()):
+            ms = sorted(d["ms"]) or [0]
+            p50 = ms[len(ms) // 2]
+            p95 = ms[min(len(ms) - 1, int(len(ms) * 0.95))]
+            lines.append(f"| {comp} | {d['requests']} | {d['writes']} | {d['errors']} | {p50}ms | {p95}ms |")
     if info.get("fatal"):
         lines.append(f"- **run failed**: {info['fatal']}")
     if info.get("skipped"):
@@ -3592,6 +3623,9 @@ def main(argv: list[str]) -> int:
                     help="seed mode: run only the permission grant/act/revoke cycle")
     ap.add_argument("--no-notify", action="store_true",
                     help="live mode: do not push a failed run to Slack")
+    ap.add_argument("--cover", choices=["rotate", "all"], default=os.environ.get("SIM_COVER", "rotate"),
+                    help="rotate: a slice of companies per run, sized by the budget; "
+                         "all: every company in every run, with the budget floor scaled to match")
     ap.add_argument("--no-mix", action="store_true",
                     help="live mode: one random story instead of every module")
     ap.add_argument("--no-stories", action="store_true",
