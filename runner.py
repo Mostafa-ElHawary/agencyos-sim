@@ -98,6 +98,105 @@ def scrub(text: str, limit: int = 240) -> str:
     return t[:limit]
 
 
+OBJ_KEYS = ("taskNumber", "invoiceNumber", "projectNumber", "contentNumber", "employeeNumber",
+            "title", "name", "companyName", "description")
+
+
+def _obj_from(payload) -> str:
+    """The thing the call acts on, taken from the request body when it is obvious."""
+    if not isinstance(payload, dict):
+        return ""
+    for k in OBJ_KEYS:
+        v = payload.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()[:80]
+    items = payload.get("items")
+    if isinstance(items, list) and items and isinstance(items[0], dict):
+        d = items[0].get("description")
+        if isinstance(d, str):
+            return d[:80]
+    return ""
+
+
+def _who(ev: dict) -> str:
+    actor = ev.get("actor") or ""
+    role = ev.get("role") or ""
+    handle = actor.split("@")[0] if actor else "system"
+    name = ev.get("name") or handle
+    return f"{name} ({role})" if role else name
+
+
+def narrate(ev: dict) -> str:
+    """One plain English sentence for one API call."""
+    label = ev.get("label") or ""
+    ep = ev.get("endpoint") or ""
+    who, obj = _who(ev), ev.get("obj") or ""
+    is_content = "/api/content" in ep
+    is_task = "/api/tasks" in ep
+    is_invoice = "/api/finance/invoices" in ep
+    if label.startswith("login:"):
+        return f"{who} signed in"
+    if label in ("context",):
+        return f"{who} loaded their workspace context"
+    if label in ("members",):
+        return f"{who} listed the people in the workspace"
+    if label == "clients":
+        return f"{who} opened the client list"
+    if label == "create_project":
+        return f"{who} created project {obj or '(unnamed)'}"
+    if label == "add_member":
+        return f"{who} added a person to the project team"
+    if label == "create_task":
+        return f"{who} created task {obj or '(untitled)'}"
+    if label == "move_task":
+        return f"{who} moved task {obj or '(unnamed)'} to {ev.get('detail') or 'the next status'}"
+    if label == "comment_task":
+        return f"{who} commented on task {obj or '(unnamed)'}"
+    if label in ("submit_review", "submit_content"):
+        return f"{who} submitted {'content' if is_content else 'task'} {obj or '(unnamed)'} for review"
+    if label in ("review_decision",):
+        return f"{who} approved {'content' if is_content else 'task'} {obj or '(unnamed)'}"
+    if label == "complete_task":
+        return f"{who} completed task {obj or '(unnamed)'}"
+    if label == "log_time":
+        return f"{who} logged time on task {obj or '(unnamed)'}"
+    if label == "create_content":
+        return f"{who} created content {obj or '(untitled)'}"
+    if label == "approve_content":
+        return f"{who} approved content {obj or '(unnamed)'}"
+    if label == "create_invoice":
+        return f"{who} created invoice {obj or '(unnumbered)'}"
+    if label == "send_invoice":
+        return f"{who} sent invoice {obj or '(unnumbered)'} to the client"
+    if label == "record_payment":
+        return f"{who} recorded a payment on invoice {obj or '(unnumbered)'}"
+    if label == "create_expense":
+        return f"{who} recorded an expense {obj or ''}".strip()
+    if label == "create_lead":
+        return f"{who} created lead {obj or '(unnamed)'}"
+    if label.startswith("read"):
+        return f"{who} opened {label.replace('read_', '').replace('_', ' ') or 'a screen'}"
+    if label.startswith("screen:"):
+        return f"{who} opened the {label.split(':', 1)[1].replace('.', ' ')} screen"
+    if label.startswith("seed_"):
+        return f"{who} seeded {label.split('_', 1)[1].replace('_', ' ')} {obj or ''}".strip()
+    verb = "wrote" if ev.get("write") else "read"
+    return f"{who} {verb} {ep}{(' ' + obj) if obj else ''}"
+
+
+def narrative_lines(events: list[dict]) -> list[str]:
+    """Chronological story: one line per call, failures inline where they happened."""
+    out = []
+    for ev in sorted(events, key=lambda e: e.get("ts") or ""):
+        ts = (ev.get("ts") or "")[11:19]
+        line = f"{ts}  {narrate(ev)}"
+        if ev.get("error"):
+            body = (ev.get("response") or "").replace("\n", " ")[:220]
+            line += f"  -> FAILED {ev.get('status')} {ev.get('error_code') or ''} {body}".rstrip()
+        out.append(line)
+    return out
+
+
 class Recorder:
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -145,7 +244,8 @@ class Api:
         self.lock = threading.Lock()
 
     def request(self, method: str, path: str, *, token=None, agency=None,
-                payload=None, label=None, write=False, cold=False, soft=False):
+                payload=None, label=None, write=False, cold=False, soft=False,
+                actor=None, role=None, obj=None, name=None, detail=None):
         url = self.base + path
         headers = {"Accept": "application/json"}
         if token:
@@ -186,7 +286,9 @@ class Api:
             code = "soft:" + code
         REC.add(endpoint=f"{method} {template_path(path)}", status=status, ms=ms,
                 error=err, error_code=code, write=write, cold=cold,
-                label=label or "", response=scrub(body) if err else "")
+                label=label or "", response=scrub(body) if err else "",
+                actor=actor or "", role=role or "", obj=obj or "",
+                name=name or "", detail=detail or "")
         if err:
             raise SimError(f"{method} {path} -> {status} {code} {scrub(body, 160)}")
         return parsed if parsed is not None else body
@@ -264,9 +366,25 @@ class Company:
         have = self.perms_of(email)
         return any(n in have for n in need)
 
-    def call(self, email: str, method: str, path: str, payload=None, *, write=False, label=None, soft=False):
+    def role_of(self, email: str) -> str:
+        for p in self.personas:
+            if p.get("email") == email:
+                return p.get("role") or p.get("key") or ""
+        return ""
+
+    def name_of(self, email: str) -> str:
+        """The person's name when the scenario gives one, else the account handle."""
+        for p in self.personas:
+            if p.get("email") == email:
+                return p.get("name") or email.split("@")[0]
+        return email.split("@")[0]
+
+    def call(self, email: str, method: str, path: str, payload=None, *, write=False, label=None, soft=False,
+             obj=None):
         return self.api.request(method, path, token=self.token(email),
-                                agency=self.agency, payload=payload, write=write, label=label, soft=soft)
+                                agency=self.agency, payload=payload, write=write, label=label, soft=soft,
+                                actor=email, role=self.role_of(email), obj=obj or _obj_from(payload),
+                                name=self.name_of(email))
 
     def refresh_members(self) -> None:
         rows = self.call(self.personas[0]["email"], "GET", "/api/mentions/members", label="members") or []
@@ -337,6 +455,8 @@ def act_create_task(c: Company, p: dict, bag: dict, rng: random.Random):
     bag["task_owner"] = assignee_email
     _task_cache.setdefault(c.name, {})[out["id"]] = out.get("status", "ToDo")
     _task_owner.setdefault(c.name, {})[out["id"]] = assignee_email
+    if out.get("title"):
+        _task_title.setdefault(c.name, {})[out["id"]] = out["title"]
     if uid:
         _task_assignee_id.setdefault(c.name, {})[out["id"]] = uid
     return out["id"]
@@ -354,7 +474,8 @@ def act_move_task(c: Company, p: dict, bag: dict, rng: random.Random):
     status = NEXT_STATUS.get(current, "InProgress")
     actor = _task_owner.get(c.name, {}).get(tid) or p["email"]
     out = c.call(actor, "POST", f"/api/tasks/{tid}/status", {"status": status},
-                 write=True, label="move_task", soft=True)
+                 write=True, label="move_task", soft=True,
+                 obj=_task_title.get(c.name, {}).get(tid, ""), detail=status)
     _task_cache.setdefault(c.name, {})[tid] = status
     return out
 
@@ -367,7 +488,7 @@ def act_comment_task(c: Company, p: dict, bag: dict, rng: random.Random):
     actor = _task_owner.get(c.name, {}).get(tid) or p["email"]
     return c.call(actor, "POST", f"/api/tasks/{tid}/comments",
                   {"content": f"{TAG} update: {rng.choice(['draft ready', 'waiting on assets', 'revised per notes', 'sent to review'])}"},
-                  write=True, label="comment_task")
+                  write=True, label="comment_task", obj=_task_title.get(c.name, {}).get(tid, ""))
 
 
 def act_complete_task(c: Company, p: dict, bag: dict, rng: random.Random):
@@ -388,15 +509,15 @@ def act_complete_task(c: Company, p: dict, bag: dict, rng: random.Random):
         reviewer = c.personas[0].get("email")   # the agency owner approves if nobody else can
     try:
         c.call(actor, "POST", f"/api/tasks/{tid}/submit-review", {}, write=True,
-               label="submit_review", soft=True)
+               label="submit_review", soft=True, obj=_task_title.get(c.name, {}).get(tid, ""))
         if reviewer:
             c.call(reviewer, "POST", f"/api/tasks/{tid}/review/decision",
                    {"decision": "Approved", "comment": f"{TAG} ok"}, write=True,
-                   label="review_decision", soft=True)
+                   label="review_decision", soft=True, obj=_task_title.get(c.name, {}).get(tid, ""))
     except SimError:
         pass
     out = c.call(actor, "POST", f"/api/tasks/{tid}/complete", {}, write=True,
-                 label="complete_task", soft=True)
+                 label="complete_task", soft=True, obj=_task_title.get(c.name, {}).get(tid, ""))
     _task_cache.setdefault(c.name, {})[tid] = "Done"
     return out
 
@@ -417,7 +538,8 @@ def act_log_time(c: Company, p: dict, bag: dict, rng: random.Random):
         "taskId": tid,
         "projectId": bag.get("project"),
     }
-    return c.call(owner, "POST", "/api/timetracking/entries", body, write=True, label="log_time")
+    return c.call(owner, "POST", "/api/timetracking/entries", body, write=True, label="log_time",
+                  obj=_task_title.get(c.name, {}).get(tid, ""))
 
 
 def act_create_content(c: Company, p: dict, bag: dict, rng: random.Random):
@@ -626,6 +748,7 @@ ACTIONS = {
 _task_cache: dict[str, dict[str, str]] = {}     # company -> {task id: status}
 _task_owner: dict[str, dict[str, str]] = {}     # company -> {task id: assignee email}
 _task_assignee_id: dict[str, dict[str, str]] = {}  # company -> {task id: assignee userId}
+_task_title: dict[str, dict[str, str]] = {}       # company -> {task id: title}
 
 
 def _pick_task(c: Company, p: dict, rng: random.Random, own_only: bool = True):
@@ -642,6 +765,9 @@ def _pick_task(c: Company, p: dict, rng: random.Random, own_only: bool = True):
                 if TAG in (t.get("tags") or "")
                 and t.get("status") not in ("Done", "Cancelled")]
         _task_cache[key] = {t["id"]: t.get("status", "ToDo") for t in rows}
+        for t in rows:
+            if t.get("title"):
+                _task_title.setdefault(key, {})[t["id"]] = t["title"]
         for t in rows:
             aid = t.get("assigneeUserId") or ""
             if aid:
@@ -1414,6 +1540,14 @@ def main(argv: list[str]) -> int:
     summ = REC.summary()
     info["summary"] = {k: v for k, v in summ.items() if k != "events"}
     info["events"] = summ["events"]
+    # narrative first: one plain sentence per call, failures inline where they happened
+    info["narrative"] = narrative_lines(summ["events"])
+    try:
+        Path("narrative.md").write_text(
+            "## What happened\n\n```\n" + "\n".join(info["narrative"]) + "\n```\n",
+            encoding="utf-8")
+    except OSError:
+        pass
     info["finished_at"] = datetime.now(UTC).isoformat()
 
     if args.mode in ("live", "probe", "seed"):
