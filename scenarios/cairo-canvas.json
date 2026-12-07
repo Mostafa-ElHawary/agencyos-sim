@@ -1,0 +1,19 @@
+{
+  "company": "Cairo Canvas",
+  "agency_number": 2,
+  "currency": "EGP",
+  "timezone": "Africa/Cairo",
+  "flow": ["delivery", "content", "finance", "crm", "time"],
+  "personas": [
+    { "key": "owner",    "email": "owner@agency002.test", "role": "Owner" },
+    { "key": "gm",       "email": "s0x1@agency002.test",  "role": "General Manager" },
+    { "key": "pm",       "email": "s2x1@agency002.test",  "role": "Project Manager",
+      "with": ["s6x1@agency002.test", "s7x1@agency002.test"] },
+    { "key": "am",       "email": "s3x1@agency002.test",  "role": "Account Manager" },
+    { "key": "designer", "email": "s6x1@agency002.test",  "role": "Designer" },
+    { "key": "copy",     "email": "s7x1@agency002.test",  "role": "Copywriter" },
+    { "key": "finance",  "email": "s4x1@agency002.test",  "role": "Finance Manager" },
+    { "key": "sales",    "email": "s10x1@agency002.test", "role": "Sales" }
+  ],
+  "notes": "Personas are real seeded accounts from the accounts sheet (Accounts tab, agency 2). Emails are fictional .test addresses; the shared password lives in the repo secret SIM_PASSWORD."
+}
