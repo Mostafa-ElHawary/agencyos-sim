@@ -70,3 +70,41 @@ compare the workflow record's `updated_at` with the last commit that touched the
   `GET /api/hr/employees` still answers 403. Waiting on the user.
 - Invoice and expense row counts are lower bounds: `/api/finance/invoices` answers with a
   fixed 10-row page and ignores page and pageSize.
+
+## Switch state
+
+SIM_COVER is `rotate` and stays there until Main says PhotoCraft is wrapped and gives the
+go. Then flip it to `all` in one call and report the first scheduled run after that.
+
+## The hourly wake
+
+Wake id `wakeschedule-01M98YSES58ANAS3Q9W2JYMH20`, cron `2 * * * *` (every hour at :02
+Cairo), threshold 5 minutes. It was created by the task agent that expires 2026-12-08
+15:38 Cairo, so a fresh agent must create its own with the same prompt:
+
+    Hourly soak slot (agencyos-sim). Do these in order.
+
+    1. GitHub token: tools vault write-file --name "GitHub token (AgencyOS PRs)" --key
+       password --return-channel whatsapp --json, then from the workspace box use the
+       returned path with curl against api.github.com (delete the copy when done).
+
+    2. Look for a scheduled run: GET /repos/Mostafa-ElHawary/agencyos-sim/actions/
+       workflows/443862568/runs?event=schedule&per_page=5. If any run has event
+       "schedule": report the first one's id, created_at and conclusion, plus whether its
+       run.json showed notion status 200, then stop dispatching and delete this wake.
+
+    3. If there is still no scheduled run: if no "re-register schedule" empty commit has
+       been made, make one and push it; dispatch this hour's soak with the body above;
+       poll to completion; read the artifact run.json; report the run id, conclusion,
+       requests/writes/errors, budget vs budget_from_curve, workers, row_counts and notion
+       status. A few lines only: say what is new or wrong.
+
+## Dispatch recipe
+
+    T=$(cat <vault path>)
+    curl -s -X POST -H "Authorization: Bearer $T" -H "Accept: application/vnd.github+json" \
+      https://api.github.com/repos/Mostafa-ElHawary/agencyos-sim/actions/workflows/443862568/dispatches \
+      -d '{"ref":"main","inputs":{"mode":"live","duration":"240","max_requests":"600","workers":"6","profile":"workday"}}'
+
+The vault file lands in the workspace box, not the tools box, so every GitHub call is curl
+from the workspace box. Delete the copy when the check is done.
