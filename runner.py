@@ -245,6 +245,12 @@ REC = Recorder()
 # scope differ from what the role name implies.
 FINDINGS: list[str] = []
 
+# Every create that names a client gets its client read back in the same run: a 404
+# on a client that reads back Active is a product defect, on one that reads back
+# Inactive or gone it is our own stale id.
+CLIENT_CHECKS: list[dict] = []
+CLIENT_404: list[dict] = []
+
 
 def note_finding(text: str) -> None:
     with REC.lock:
@@ -358,7 +364,8 @@ class Company:
         self.name = scenario["company"]
         self.personas = scenario["personas"]
         self.currency = scenario.get("currency", "EGP")
-        self.clients: list[dict] = []
+        self.clients: list[dict] = []        # active only: an archived id is refused
+        self.clients_all: list[dict] = []
         self.members: dict[str, str] = {}      # email -> userId
         self.member_names: dict[str, str] = {}  # email -> display name the app returned
         self.member_roles: dict[str, str] = {}  # email -> role name the app returned
@@ -483,7 +490,34 @@ class Company:
 
     def refresh_clients(self) -> None:
         out = self.call(self.personas[0]["email"], "GET", "/api/crm/clients", label="clients") or {}
-        self.clients = out.get("clients", [])
+        rows = out.get("clients", []) if isinstance(out, dict) else []
+        self.clients_all = rows
+        active = [r for r in rows if str(r.get("status") or "").lower() == "active"]
+        if rows and not active:
+            FINDINGS.append("this agency lists clients but none of them is Active, so an "
+                            "archived row has to be used and the create is refused")
+        self.clients = active or rows
+
+    def client_status(self, email: str, client_id: str | None) -> str:
+        """Read one client back and report the status the app gives it now."""
+        if not client_id:
+            return "unknown"
+        try:
+            out = self.call(email, "GET", f"/api/crm/clients/{client_id}", label="client_readback")
+        except SimError:
+            return "not found"
+        row = out.get("client") if isinstance(out, dict) else None
+        return str((row or {}).get("status") or "unknown")
+
+    def ensure_active_client(self, email: str, client_id: str | None) -> str | None:
+        """A client id has to be active at the moment it is used: an archive or a reset
+        can leave a cached id that the app will refuse."""
+        ids = [r.get("id") for r in self.clients if r.get("id")]
+        if client_id and client_id in ids:
+            return client_id
+        self.refresh_clients()
+        ids = [r.get("id") for r in self.clients if r.get("id")]
+        return client_id if client_id in ids else (ids[0] if ids else None)
 
     def client_of_project(self, project_id: str | None) -> str | None:
         """The client the project itself belongs to, read from the app.
@@ -515,13 +549,39 @@ class Company:
 # ---------------------------------------------------------------------------
 # actions -- every write carries the SIM tag
 # ---------------------------------------------------------------------------
+def create_with_client_readback(c: Company, email: str, path: str, payload: dict,
+                                label: str, client_id: str | None):
+    """Create something that names a client, then read that client back.
+
+    The read-back separates a product defect (the client reads back Active and the app
+    still reports it missing) from our own stale id (it reads back Inactive, Archived or
+    gone). Both are recorded; only the first pages.
+    """
+    err = None
+    out = None
+    try:
+        out = c.call(email, "POST", path, payload, write=True, label=label,
+                     detail=json.dumps(payload)[:300])
+    except SimError as e:
+        err = str(e)
+    state = c.client_status(email, client_id)
+    CLIENT_CHECKS.append({"company": c.name, "label": label, "client_id": client_id,
+                          "readback": state, "ok": err is None, "error": err or ""})
+    if err and "client not found in this agency" in err.lower():
+        CLIENT_404.append({"company": c.name, "label": label, "client_id": client_id,
+                           "readback": state, "error": err})
+    if err:
+        raise SimError(err)
+    return out
+
+
 def act_create_project(c: Company, p: dict, bag: dict, rng: random.Random):
     if not c.clients:
         c.refresh_clients()
-    client = rng.choice(c.clients)
+    client_id = c.ensure_active_client(p["email"], rng.choice(c.clients)["id"])
     body = {
         "name": f"{MARK}{c.name.split()[0]}-{rng.randint(1000, 9999)} retainer",
-        "clientAccountId": client["id"],
+        "clientAccountId": client_id,
         "type": rng.choice(["Retainer", "Campaign", "Project"]),
         "priority": rng.choice(["Low", "Medium", "High"]),
         "budget": rng.choice([15000, 25000, 40000, 60000]),
@@ -531,9 +591,10 @@ def act_create_project(c: Company, p: dict, bag: dict, rng: random.Random):
         "description": f"{TAG} simulated engagement",
         "tags": TAG,
     }
-    out = c.call(p["email"], "POST", "/api/projects", body, write=True, label="create_project")
+    out = create_with_client_readback(c, p["email"], "/api/projects", body,
+                                      "create_project", client_id)
     bag["project"] = out["id"]
-    bag["client"] = client["id"]
+    bag["client"] = client_id
     # the people who will work on it must be project members before tasks are
     # assigned; the API already made the creator a member, so adding them again
     # is a 409 that says nothing about the product
@@ -724,9 +785,10 @@ def act_create_invoice(c: Company, p: dict, bag: dict, rng: random.Random):
         "items": [{"description": f"{TAG} retainer", "quantity": 1, "unitPrice": amount}],
     }
     body["clientAccountId"] = c.client_of_project(bag.get("project")) or body.get("clientAccountId")
+    body["clientAccountId"] = c.ensure_active_client(p["email"], body.get("clientAccountId"))
     try:
-        out = c.call(p["email"], "POST", "/api/finance/invoices", body, write=True,
-                     label="create_invoice", detail=json.dumps(body)[:300])
+        out = create_with_client_readback(c, p["email"], "/api/finance/invoices", body,
+                                          "create_invoice", body.get("clientAccountId"))
     except SimError as e:
         raise SimError(f"{e} | sent {json.dumps(body)[:300]}")
     bag["invoice"] = out["id"]
@@ -1566,8 +1628,8 @@ def seed_company(c: Company, rng: random.Random) -> dict:
                 "notes": f"{TAG} simulated invoice",
                 "items": [{"description": f"{TAG} retainer", "quantity": 1, "unitPrice": 5000}]}
     try:
-        c.call(inv_by or am, "POST", "/api/finance/invoices", inv_body,
-               write=True, label="seed_invoice", detail=json.dumps(inv_body)[:300])
+        create_with_client_readback(c, inv_by or am, "/api/finance/invoices", inv_body,
+                                    "seed_invoice", inv_body.get("clientAccountId"))
         out["created"]["invoice"] = 1
     except SimError as e:
         out["blocked"].append(f"invoice create: {e} | sent {json.dumps(inv_body)[:300]}")
@@ -3352,17 +3414,20 @@ def run_report_markdown(info: dict, counts: dict | None = None,
             p50 = ms[len(ms) // 2]
             p95 = ms[min(len(ms) - 1, int(len(ms) * 0.95))]
             lines.append(f"| {comp} | {d['requests']} | {d['writes']} | {d['errors']} | {p50}ms | {p95}ms |")
-    missing = [e for e in events
-               if "client not found in this agency"
-               in f"{e.get('error_code') or ''} {e.get('response') or ''}".lower()]
-    if missing:
+    if CLIENT_CHECKS or CLIENT_404:
         lines.append("")
-        lines.append("## Client reported missing (defect, every occurrence)")
+        lines.append("## Client read-back (every create that names a client)")
         lines.append("")
-        for e in missing:
-            lines.append(f"- {e.get('ts')} | {e.get('endpoint')} | role {e.get('role') or '-'} | "
-                         f"{e.get('actor') or '-'} | agency {e.get('agency_id') or '-'} | "
-                         f"{e.get('company') or '-'} | {e.get('obj') or '-'}")
+        for row in CLIENT_CHECKS:
+            verdict = "ok" if row["ok"] else f"refused: {row['error'][:120]}"
+            lines.append(f"- {row['label']} | {row['company']} | client {row['client_id']} | "
+                         f"read-back {row['readback']} | {verdict}")
+        for x in CLIENT_404:
+            state = str(x.get("readback") or "").lower()
+            kind = ("PRODUCT DEFECT: the client reads back Active" if state == "active"
+                    else f"stale id: the client reads back {x.get('readback')}")
+            lines.append(f"- refused as missing | {x['label']} | {x['company']} | "
+                         f"client {x['client_id']} | {kind}")
     if info.get("fatal"):
         lines.append(f"- **run failed**: {info['fatal']}")
     if info.get("skipped"):
@@ -3473,13 +3538,18 @@ def run_alert(state_dir: Path, info: dict) -> dict | None:
         return {"level": "error",
                 "reason": "host availability failures: "
                           + ", ".join(f"{k} x{v}" for k, v in codes.items())}
-    missing_client = [e for e in events
-                      if "client not found in this agency"
-                      in f"{e.get('error_code') or ''} {e.get('response') or ''}".lower()]
-    if missing_client:
+    if CLIENT_404:
+        real_hits = [x for x in CLIENT_404
+                     if str(x.get("readback") or "").lower() == "active"]
+    else:
+        # no read-back in this run (an older stream): judge from the events themselves
+        real_hits = [e for e in events
+                     if "client not found in this agency"
+                     in f"{e.get('error_code') or ''} {e.get('response') or ''}".lower()]
+    if real_hits:
         return {"level": "error",
-                "reason": f"client reported missing on {len(missing_client)} request(s) although the "
-                          f"client exists in that agency (404 'Client not found in this agency.')"}
+                "reason": f"client reported missing on {len(real_hits)} request(s) while it reads "
+                          f"back Active in that agency (404 'Client not found in this agency.')"}
     passed_before: set = set()
     failed_before: set = set()
     for h in read_history(state_dir):
