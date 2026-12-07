@@ -26,6 +26,7 @@ import argparse
 import json
 import os
 import random
+import secrets
 import re
 import statistics
 import sys
@@ -122,8 +123,12 @@ def _who(ev: dict) -> str:
     actor = ev.get("actor") or ""
     role = ev.get("role") or ""
     handle = actor.split("@")[0] if actor else "system"
-    name = ev.get("name") or handle
-    return f"{name} ({role})" if role else name
+    name = ev.get("name") or ""
+    if name:
+        return f"{name} ({role})" if role else name
+    if role:
+        return f"{role} {handle}"
+    return handle
 
 
 def narrate(ev: dict) -> str:
@@ -231,6 +236,16 @@ class Recorder:
 
 REC = Recorder()
 
+# Product observations worth keeping: where the app's real permissions or data
+# scope differ from what the role name implies.
+FINDINGS: list[str] = []
+
+
+def note_finding(text: str) -> None:
+    with REC.lock:
+        if text not in FINDINGS:
+            FINDINGS.append(text)
+
 
 # ---------------------------------------------------------------------------
 # HTTP client
@@ -330,6 +345,7 @@ class Company:
         self.currency = scenario.get("currency", "EGP")
         self.clients: list[dict] = []
         self.members: dict[str, str] = {}      # email -> userId
+        self.member_names: dict[str, str] = {}  # email -> display name the app returned
         self._tokens: dict[str, str] = {}
         self._perms: dict[str, set[str]] = {}   # email -> permissions from /api/identity/context
         self.agency: str | None = None
@@ -373,11 +389,16 @@ class Company:
         return ""
 
     def name_of(self, email: str) -> str:
-        """The person's name when the scenario gives one, else the account handle."""
+        """Display name the app returns, else the name in the scenario, else empty.
+
+        Never invented: an account with no display name renders as role + handle.
+        """
+        if email in self.member_names:
+            return self.member_names[email]
         for p in self.personas:
-            if p.get("email") == email:
-                return p.get("name") or email.split("@")[0]
-        return email.split("@")[0]
+            if p.get("email") == email and p.get("name"):
+                return p["name"]
+        return ""
 
     def call(self, email: str, method: str, path: str, payload=None, *, write=False, label=None, soft=False,
              obj=None):
@@ -389,6 +410,14 @@ class Company:
     def refresh_members(self) -> None:
         rows = self.call(self.personas[0]["email"], "GET", "/api/mentions/members", label="members") or []
         self.members = {r.get("userName", ""): r.get("userId", "") for r in rows}
+        # display names come from the app; nothing is invented here
+        for r in rows:
+            email = r.get("userName") or r.get("email") or ""
+            for key in ("displayName", "fullName", "name", "firstName"):
+                v = r.get(key)
+                if isinstance(v, str) and v.strip() and v.strip() != email:
+                    self.member_names[email] = v.strip()
+                    break
 
     def refresh_clients(self) -> None:
         out = self.call(self.personas[0]["email"], "GET", "/api/crm/clients", label="clients") or {}
@@ -820,6 +849,9 @@ def build_episode(c: Company, rng: random.Random) -> list[tuple[str, str]]:
                 chosen = cand
                 break
         if chosen:
+            if chosen != key:
+                note_finding(f"step '{action}' is authored for {key} but ran as {chosen}: "
+                             f"{key} does not hold {', '.join(ACTION_PERMS.get(action, ()))}")
             routed.append((chosen, action))
     return routed
 
@@ -1171,6 +1203,74 @@ def seed_company(c: Company, rng: random.Random) -> dict:
     return out
 
 
+def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
+    """A new company registers, invites a teammate, and is proven isolated.
+
+    The invitation accept leg needs the token that only goes out by email; with
+    @*.test addresses there is no mailbox to read, so that leg is reported as
+    blocked rather than faked.
+    """
+    out: dict = {"against": c.name, "steps": [], "blocked": []}
+    stamp = int(time.time())
+    email = f"sim-owner-{stamp}@sim.test"
+    password = "Sim-" + secrets.token_hex(8)          # never stored, never printed
+    invitee = f"sim-member-{stamp}@sim.test"
+    try:
+        reg = api.request("POST", "/api/identity/auth/register/owner",
+                          payload={"firstName": "SIM", "lastName": f"Signup{stamp}",
+                                   "email": email, "password": password,
+                                   "country": "EG", "timezone": "Africa/Cairo", "currency": "EGP",
+                                   "hasAcceptedTerms": True, "termsVersion": "1",
+                                   "hasAcceptedPrivacyPolicy": True},
+                          write=True, label="register_owner", actor=email, role="New owner",
+                          obj=f"SIM signup {stamp}")
+        out["steps"].append({"step": "register", "agencyId": reg.get("agencyId") if isinstance(reg, dict) else None})
+    except SimError as e:
+        out["blocked"].append(f"register: {e}")
+        return out
+    try:
+        tok = (api.request("POST", "/api/identity/auth/login",
+                           payload={"email": email, "password": password, "rememberMe": False},
+                           label="login", actor=email, role="New owner") or {}).get("accessToken")
+    except SimError as e:
+        out["blocked"].append(f"login as the new owner: {e}")
+        return out
+    if not tok:
+        out["blocked"].append("register returned no usable login")
+        return out
+    try:
+        ctx = api.request("GET", "/api/identity/context", token=tok, label="context",
+                          actor=email, role="New owner") or {}
+        agency = (ctx.get("tenant") or {}).get("tenantId")
+        out["steps"].append({"step": "context", "agencyId": agency, "role": ctx.get("role")})
+    except SimError as e:
+        out["blocked"].append(f"context: {e}")
+        return out
+    if agency:
+        try:
+            inv = api.request("POST", f"/api/tenant/agencies/{agency}/invitations/team-member",
+                              token=tok, payload={"email": invitee, "role": "Team Member"},
+                              write=True, label="invite_member", actor=email, role="New owner",
+                              obj=invitee)
+            out["steps"].append({"step": "invite", "invitationId": (inv or {}).get("invitationId")})
+            out["blocked"].append("accept invitation: needs the token emailed to "
+                                  f"{invitee}; there is no mailbox behind @sim.test, so the "
+                                  "accept leg cannot be completed from the harness")
+        except SimError as e:
+            out["blocked"].append(f"invite: {e}")
+        # isolation: the new tenant must not reach the seeded agency's data
+        for probe_agency, label in ((c.agency, f"{c.name} (seeded agency)"),):
+            try:
+                api.request("GET", "/api/crm/clients", token=tok, agency=probe_agency,
+                            label="isolation_probe", actor=email, role="New owner",
+                            obj=label, soft=True)
+                out["steps"].append({"step": "isolation", "agency": label, "result": "REACHABLE (leak)"})
+                note_finding(f"tenant isolation: a brand-new agency's owner read {label}'s clients")
+            except SimError as e:
+                out["steps"].append({"step": "isolation", "agency": label, "result": f"refused: {e}"[:160]})
+    return out
+
+
 def mode_seed(api: Api, companies: list[Company], args) -> dict:
     w = warmup(api)
     REC.max_requests = args.cap
@@ -1183,6 +1283,14 @@ def mode_seed(api: Api, companies: list[Company], args) -> dict:
         except SimError as e:
             seeded.append({"company": c.name, "fatal": str(e), "blocked": [], "screens": {}})
     info["seed"] = seeded
+    signups = []
+    for c in companies:
+        try:
+            signups.append(story_signup(api, c, random.Random(hash(c.name) & 0xFFFF)))
+        except SimError as e:
+            signups.append({"against": c.name, "blocked": [f"signup story: {e}"], "steps": []})
+    info["signup"] = signups
+    info["findings"] = list(FINDINGS)
     return info
 
 
@@ -1542,6 +1650,7 @@ def main(argv: list[str]) -> int:
     info["events"] = summ["events"]
     # narrative first: one plain sentence per call, failures inline where they happened
     info["narrative"] = narrative_lines(summ["events"])
+    info["findings"] = list(FINDINGS)
     try:
         Path("narrative.md").write_text(
             "## What happened\n\n```\n" + "\n".join(info["narrative"]) + "\n```\n",
