@@ -103,8 +103,11 @@ leads, projects, content, invoices, tasks, contracts or campaigns, so a wrong id
 can never take a seeded agency down with it. When the ledger ends up empty, the
 file is removed.
 
-`--only-signup` and `--only-cycle` run just that one story, which is how either
-fits inside a two minute shell call.
+`--only-signup` and `--only-cycle` run just that one story. The cycle finishes
+well inside a two minute shell call. The signup story can outrun it, because it
+waits on the invitation mailbox: when that happens the signup itself has already
+been recorded in the ledger, so reset still cleans it up, but the invite leg did
+not finish. Read that as unproven, not as a pass.
 
 ## The signup leg: what it proves, and what it does not
 
@@ -172,11 +175,16 @@ fictional `.test` addresses from the accounts sheet; the password is not.
 
 `.github/workflows/sim.yml`
 
-- `*/15 * * * *` - a 5-minute live burst plus a read probe
-- `10 5 * * *` - the daily report (05:10 UTC, 07:10 Cairo)
+- `10 5 * * *` - the daily report only (05:10 UTC, 07:10 Cairo)
+- everything else is manual: dispatch the workflow with `mode=live` for a soak,
+  or `mode=probe`, `mode=seed`, `mode=reset`
+
+There is no repeating burst cron. A soak runs for as long as the dispatch asks
+(`soak_minutes`, 60 by default) and then stops, so the test site only carries
+company activity while a run is in flight.
 
 GitHub can delay scheduled runs under load; the runner records the real start
-time of every burst, not the scheduled one.
+time of every run, not the scheduled one.
 
 ## Layout
 
