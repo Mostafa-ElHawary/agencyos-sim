@@ -1107,9 +1107,12 @@ REFUSED_PERMS = (("/api/projects", "projects.create"), ("/api/tasks", "tasks.cre
 
 
 def refused_permission(message: str) -> str:
-    """The permission a 403 is missing, from the endpoint the app named."""
+    """The permission a 403 is missing: what the app named, else the endpoint's."""
     if "403" not in message:
         return ""
+    named = re.findall(r'"(?:permissions|missingPermissions)"\s*:\s*\[\s*"([^"]+)"', message)
+    if named:
+        return named[0]
     for prefix, perm in REFUSED_PERMS:
         if prefix in message:
             return perm
@@ -2941,7 +2944,8 @@ def build_report(state_dir: Path, hours: int = 24, counts: dict | None = None,
     for what, needle in (("content create", "POST /api/content"),
                          ("invoice create", "POST /api/finance/invoices")):
         n = sum(1 for e in cur
-                if (e.get("endpoint") or "").startswith(needle) and e.get("status") == 500)
+                if (e.get("endpoint") or "").startswith(needle) and e.get("status") == 500
+                and before_datetime_fix(e))
         if n:
             known_broken.append({
                 "what": what,
@@ -3122,6 +3126,10 @@ def run_id_of(info: dict) -> str:
             or "local")
 
 
+# The DateTime-offset defect was fixed and served from 2026-12-07 18:53 EET
+# (main af4945900). A 500 on these endpoints before that moment is the known
+# defect; after it, it is a regression and pages like any other failure.
+DATETIME_FIXED_AT = datetime(2026, 12, 7, 16, 53, tzinfo=UTC)   # 18:53 Africa/Cairo
 KNOWN_BROKEN = ("POST /api/content", "POST /api/finance/invoices", "POST /api/finance/expenses")
 KNOWN_NOISE = ("POST /api/projects/{id}/members",)
 AVAIL_STATUSES = {429, 502, 503, 504}
@@ -3144,17 +3152,25 @@ HOST_NOTE = (
 )
 
 
+def before_datetime_fix(e: dict) -> bool:
+    try:
+        return datetime.fromisoformat(e.get("ts") or "") < DATETIME_FIXED_AT
+    except (TypeError, ValueError):
+        return False
+
+
 def is_known_broken(e: dict) -> bool:
-    return any((e.get("endpoint") or "").startswith(k) for k in KNOWN_BROKEN)
+    return (any((e.get("endpoint") or "").startswith(k) for k in KNOWN_BROKEN)
+            and before_datetime_fix(e))
 
 
 def is_known_noise(e: dict) -> bool:
     return any((e.get("endpoint") or "").startswith(k) for k in KNOWN_NOISE)
 
 
-def failure_note(endpoint: str, status, code, sample: str = "") -> str:
-    if any((endpoint or "").startswith(k) for k in KNOWN_BROKEN):
-        return "known product defect (DateTime)"
+def failure_note(endpoint: str, status, code, sample: str = "", known: bool = True) -> str:
+    if known and any((endpoint or "").startswith(k) for k in KNOWN_BROKEN):
+        return "known product defect (DateTime), before the 18:53 fix"
     if any((endpoint or "").startswith(k) for k in KNOWN_NOISE) and status == 409:
         return "expected: already a member"
     if (endpoint or "").startswith("POST /api/timetracking/entries") and status == 400 \
@@ -3286,7 +3302,8 @@ def run_report_markdown(info: dict, counts: dict | None = None,
         if not e.get("error"):
             continue
         key = (e.get("endpoint"), e.get("status"), e.get("error_code"))
-        slot = fails.setdefault(key, {"count": 0, "sample": (e.get("response") or "")[:160]})
+        slot = fails.setdefault(key, {"count": 0, "sample": (e.get("response") or "")[:160],
+                                      "known": is_known_broken(e)})
         slot["count"] += 1
     if fails:
         lines.append("| endpoint | status | code | count | note | sample |")
@@ -3294,7 +3311,7 @@ def run_report_markdown(info: dict, counts: dict | None = None,
         for (ep, status, code), v in sorted(fails.items(), key=lambda kv: -kv[1]["count"]):
             sample = (v["sample"] or "").replace("|", "/").replace(chr(10), " ")
             lines.append(f"| `{ep}` | {status} | {code or ''} | {v['count']} | "
-                         f"{failure_note(ep, status, code, sample)} | {sample} |")
+                         f"{failure_note(ep, status, code, sample, v.get('known', False))} | {sample} |")
     else:
         lines.append("No failed requests in this run.")
     lines.append("")
@@ -3362,6 +3379,8 @@ def run_alert(state_dir: Path, info: dict) -> dict | None:
             continue
         if e.get("status") in (401, 403):
             continue          # a role refusing a call is the harness's business, not a page
+        if e.get("status") == 400 and (ep or "").startswith("POST /api/timetracking/entries"):
+            continue          # the 24h/day cap, hit by repeated runs on one day
         if ep in passed_before and ep not in failed_before:
             new_fail[ep] = new_fail.get(ep, 0) + 1
     if new_fail:
