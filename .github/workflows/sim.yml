@@ -86,7 +86,7 @@ jobs:
           python-version: "3.12"
 
       - name: Live soak
-        if: github.event_name != 'schedule' || inputs.mode == 'live' || inputs.mode == ''
+        if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'live' || inputs.mode == '')
         env:
           SOAK_MINUTES: ${{ inputs.soak_minutes || '60' }}
           DURATION_OVERRIDE: ${{ inputs.duration || '0' }}
