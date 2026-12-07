@@ -1491,6 +1491,163 @@ def story_hr_window(c: Company, rng: random.Random) -> dict:
                                        title="HR visibility for a period, then removed")
 
 
+def _rows_of(payload) -> list:
+    """Lists come back either bare or wrapped; take whichever is there."""
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        for k in ("items", "rows", "approvals", "requests", "data"):
+            v = payload.get(k)
+            if isinstance(v, list):
+                return v
+    return []
+
+
+def story_client_thread(c: Company, rng: random.Random) -> dict:
+    """One client across the life of the relationship, in order: portal access,
+    a deliverable to approve, a request thread, then narrowed access, then no
+    access at all.
+
+    The agency side is always a persona that holds the permission; the client
+    side is always the client's own login. What the client can still reach
+    after access is narrowed or removed is asserted, not assumed.
+    """
+    out: dict = {"against": c.name, "steps": [], "blocked": [], "afterRevocation": []}
+    client = ""
+    for p in c.personas:
+        if "client" in (p.get("role") or "").lower() or "portal" in (p.get("email") or ""):
+            client = p.get("email") or ""
+            break
+    if not client:
+        out["blocked"].append("the scenario has no client portal login")
+        return out
+    owner = ""
+    for p in c.personas:
+        if "owner" in (p.get("role") or "").lower():
+            owner = p.get("email") or ""
+            break
+    owner = owner or c.personas[0].get("email")
+
+    # 1. what the client itself says it may do
+    try:
+        me = c.call(client, "GET", "/api/crm/client-portal/me", label="portal_me") or {}
+    except SimError as e:
+        out["blocked"].append(f"the client cannot read its own portal access: {e}")
+        return out
+    cid = me.get("clientAccountId")
+    out["steps"].append({"step": "client reads its own access", "who": client,
+                         "status": me.get("status"), "flags": {k: me.get(k) for k in
+                         ("canViewProjects", "canApproveContent", "canViewInvoices", "canDownloadFiles")}})
+    if not cid:
+        out["blocked"].append("the portal returned no clientAccountId for the client login")
+        return out
+    base = f"/api/crm/client-portal/access/{cid}"
+
+    # 2. the agency turns the relationship on and gives the client what the story needs
+    for label, path, payload in (
+        ("enable access", base + "/enable", None),
+        ("grant view and approve", base + "/permissions",
+         {"canViewProjects": True, "canApproveContent": True, "canViewInvoices": True}),
+    ):
+        try:
+            c.call(owner, "POST" if payload is None else "PUT", path, payload,
+                   write=True, label=label)
+            out["steps"].append({"step": label, "who": c.name_of(owner) or owner})
+        except SimError as e:
+            out["blocked"].append(f"{label}: {e}")
+
+    # 3. a deliverable the client has to decide on
+    approval_id = None
+    try:
+        made = c.call(owner, "POST", f"/api/crm/client-portal/approvals?clientAccountId={cid}",
+                      {"itemType": "Content", "title": f"{MARK}client review {rng.randint(1000, 9999)}",
+                       "description": f"{TAG} deliverable sent to the client for approval"},
+                      write=True, label="create_approval") or {}
+        approval_id = made.get("id")
+        out["steps"].append({"step": "agency sends a deliverable for approval",
+                             "who": c.name_of(owner) or owner, "approvalId": approval_id})
+    except SimError as e:
+        out["blocked"].append(f"create approval: {e}")
+
+    if approval_id:
+        try:
+            seen = _rows_of(c.call(client, "GET", "/api/crm/client-portal/approvals", label="client_approvals"))
+            found = any(str(a.get("id")) == str(approval_id) for a in seen)
+            out["steps"].append({"step": "client sees it in the portal", "visible": found})
+            if not found:
+                note_finding(f"an approval raised for client account {cid} in {c.name} was not "
+                             "visible to the client in its own approvals list")
+        except SimError as e:
+            out["blocked"].append(f"client approvals list: {e}")
+        try:
+            c.call(client, "POST", f"/api/crm/client-portal/approvals/{approval_id}/decision",
+                   {"decision": "Approved", "comment": f"{TAG} approved by the client"},
+                   write=True, label="client_decision")
+            out["steps"].append({"step": "client approves it", "who": client})
+        except SimError as e:
+            out["blocked"].append(f"client decision: {e}")
+
+    # 4. a request thread that both sides speak in
+    req_id = None
+    try:
+        req = c.call(client, "POST", "/api/crm/client-portal/requests",
+                     {"type": "Support", "priority": "Normal",
+                      "title": f"{MARK}client request {rng.randint(1000, 9999)}",
+                      "description": f"{TAG} raised by the client from the portal"},
+                     write=True, label="client_request") or {}
+        req_id = req.get("id")
+        out["steps"].append({"step": "client raises a request", "who": client, "requestId": req_id})
+    except SimError as e:
+        out["blocked"].append(f"client request: {e}")
+    if req_id:
+        for who, text, label in ((client, f"{TAG} any update on this?", "client_comment"),
+                                 (owner, f"{TAG} looking at it today", "agency_comment")):
+            try:
+                c.call(who, "POST", f"/api/crm/client-portal/requests/{req_id}/comments",
+                       {"content": text, "isInternal": False}, write=True, label=label)
+            except SimError as e:
+                out["blocked"].append(f"{label}: {e}")
+        try:
+            thread = c.call(client, "GET", f"/api/crm/client-portal/requests/{req_id}",
+                            label="client_reads_request") or {}
+            comments = _rows_of(thread.get("comments")) if isinstance(thread, dict) else []
+            out["steps"].append({"step": "client reads the thread", "comments": len(comments)})
+            if isinstance(thread, dict) and thread.get("comments") is not None and len(comments) < 2:
+                note_finding(f"the client's request thread in {c.name} shows {len(comments)} of the "
+                             "2 comments written on it")
+        except SimError as e:
+            out["blocked"].append(f"client reads the request: {e}")
+
+    # 5. narrowed access: invoices off, and the client must lose that view
+    try:
+        c.call(owner, "PUT", base + "/permissions",
+               {"canViewProjects": True, "canApproveContent": True, "canViewInvoices": False},
+               write=True, label="narrow_access")
+        after = c.call(client, "GET", "/api/crm/client-portal/me", label="portal_me_after") or {}
+        still = after.get("canViewInvoices")
+        out["steps"].append({"step": "agency narrows access", "clientStillSeesInvoices": still})
+        if still:
+            note_finding(f"the client in {c.name} still reports canViewInvoices after the agency "
+                         "turned it off")
+    except SimError as e:
+        out["blocked"].append(f"narrow access: {e}")
+
+    # 6. the relationship ends: access disabled, and the client must be shut out
+    try:
+        c.call(owner, "POST", base + "/disable", None, write=True, label="disable_access")
+        out["steps"].append({"step": "agency disables portal access",
+                             "who": c.name_of(owner) or owner})
+    except SimError as e:
+        out["blocked"].append(f"disable access: {e}")
+    out["afterRevocation"] = assert_revoked(
+        c, client, "portal access", [
+            ("GET", "/api/crm/client-portal/me", None, "reading its own portal access"),
+            ("GET", "/api/crm/client-portal/approvals", None, "listing its approvals"),
+            ("GET", "/api/crm/client-portal/requests", None, "listing its requests"),
+        ])
+    return out
+
+
 def mode_seed(api: Api, companies: list[Company], args) -> dict:
     w = warmup(api)
     REC.max_requests = args.cap
@@ -1524,6 +1681,13 @@ def mode_seed(api: Api, companies: list[Company], args) -> dict:
         except SimError as e:
             hr_stories.append({"against": c.name, "blocked": [f"hr window story: {e}"], "steps": []})
     info["hrWindow"] = hr_stories
+    client_stories = []
+    for c in companies:
+        try:
+            client_stories.append(story_client_thread(c, random.Random((hash(c.name) + 2) & 0xFFFF)))
+        except SimError as e:
+            client_stories.append({"against": c.name, "blocked": [f"client thread: {e}"], "steps": []})
+    info["clientThread"] = client_stories
     info["findings"] = list(FINDINGS)
     return info
 
