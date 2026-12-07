@@ -1250,9 +1250,8 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
     w = warmup(api)
     info = {"mode": "live", "cairo_time": moment.isoformat(), "weight": round(weight, 3),
             "warmup_ms": w["ms"], "cold_start": w["cold"]}
-    if weight < IDLE_WEIGHT and not args.force:
-        info["skipped"] = "overnight idle window"
-        return info
+    # the burst never idles: the floor below keeps the quiet hours cheap while
+    # the curve still lifts the busy ones
     n_before = len(REC.events)
     # row counts: the database when it is reachable, otherwise the list endpoints
     # for a fixed pair of agencies (a stable sample keeps the run-over-run trend
@@ -1264,17 +1263,27 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
     for c in sample:
         if not c.ready:
             c.connect()              # agency id is only known after connecting
-    counts_now = db_row_counts([c.agency for c in sample if c.agency]) or api_row_counts(sample)
+    db_counts = db_row_counts([c.agency for c in sample if c.agency])
+    if db_counts:
+        counts_now, count_source, partial = db_counts, "database", []
+    else:
+        counts_now, partial = api_row_counts(sample)
+        count_source = "list endpoints"
     info_counts_note = "sample: " + ", ".join(c.name for c in sample)
     with REC.lock:
         del REC.events[n_before:]          # bookkeeping reads are not load
-    rows_now = sum(counts_now.values()) if counts_now else None
+    rows_now = (sum(v for k, v in counts_now.items() if k not in partial)
+                if counts_now else None)
     plan = ramp_plan(Path(args.state_dir), rows_now)
     ceiling = min(plan["requests"], max(20, args.max_requests))
-    REC.max_requests = max(20, int(ceiling * weight))
+    from_curve = int(ceiling * weight)
+    REC.max_requests = max(LIVE_BUDGET_FLOOR, from_curve)
     info.update({"row_counts": counts_now, "ramp": plan, "ramp_ceiling": ceiling,
-                 "row_counts_note": info_counts_note})
-    workers = max(1, min(args.workers, int(round(args.workers * max(weight, 0.2)))))
+                 "row_counts_note": info_counts_note, "row_counts_source": count_source,
+                 "row_counts_partial": partial, "budget_floor": LIVE_BUDGET_FLOOR,
+                 "budget_from_curve": from_curve})
+    workers = max(LIVE_WORKER_FLOOR,
+                  min(args.workers, int(round(args.workers * max(weight, 0.2)))))
     info["workers"] = workers
     info["budget"] = REC.max_requests
     deadline = time.time() + args.duration
@@ -3034,11 +3043,7 @@ def report_markdown(rep: dict) -> str:
         else:
             lines.append("First sample: growth shows from the next daily report.")
         lines.append("")
-    else:
-        lines.append("## Rows in the test database")
-        lines.append("")
-        lines.append("Row counts unavailable in this environment (no database credentials).")
-        lines.append("")
+    # no counts: the section is left out rather than shown empty
     if rep.get("failures"):
         lines.append("## Failures by endpoint and status")
         lines.append("")
@@ -3099,27 +3104,72 @@ COUNT_ENDPOINTS = (("projects", "/api/projects"), ("tasks", "/api/tasks"),
                    ("time_entries", "/api/timetracking/entries"))
 
 
-def api_row_counts(companies: list) -> dict:
-    """Row counts from the list endpoints, for environments without DB access."""
+ROW_COUNT_SOURCES = (
+    # module, path, count rule. The list endpoints ignore page/pageSize, so a
+    # list length is the count the app is willing to show; kpis.total is exact.
+    ("projects", "/api/projects", "list:projects"),
+    ("tasks", "/api/tasks", "kpis.total"),
+    ("content", "/api/content/kanban", "list"),
+    ("leads", "/api/crm/leads", "kpis.total"),
+    ("clients", "/api/crm/clients", "kpis.active+inactive"),
+    ("time_entries", "/api/timetracking/entries", "list"),
+)
+# invoices answers with a fixed page of rows and ignores paging, so its count is
+# a lower bound and stays out of the growth total.
+ROW_COUNT_PARTIAL = (("invoices", "/api/finance/invoices"),)
+
+
+def _count_from(parsed, rule: str) -> int | None:
+    if isinstance(parsed, list):
+        return len(parsed)
+    if not isinstance(parsed, dict):
+        return None
+    kpis = parsed.get("kpis") if isinstance(parsed.get("kpis"), dict) else {}
+    if rule == "kpis.total":
+        n = kpis.get("total")
+        return n if isinstance(n, int) else None
+    if rule == "kpis.active+inactive":
+        a, i = kpis.get("active"), kpis.get("inactive")
+        return a + i if isinstance(a, int) and isinstance(i, int) else None
+    if rule.startswith("list:"):
+        items = parsed.get(rule.split(":", 1)[1])
+        return len(items) if isinstance(items, list) else None
+    for v in parsed.values():
+        if isinstance(v, list):
+            return len(v)
+    return None
+
+
+def api_row_counts(companies: list) -> tuple[dict, list]:
+    """Row counts from the app's own list endpoints, for environments without DB
+    access (GitHub Actions). Returns (counts, modules that are lower bounds).
+
+    kpis.total where the endpoint publishes one; otherwise the length of the list
+    it returns. The list endpoints ignore page/pageSize, so a capped list is only
+    a lower bound and is kept out of the growth total.
+    """
     counts: dict = {}
+    partial: list = []
     for c in companies:
         owner = c.personas[0]["email"]
-        for module, path in COUNT_ENDPOINTS:
+        for module, path, rule in ROW_COUNT_SOURCES:
             try:
-                out = c.call(owner, "GET", f"{path}?page=1&pageSize=1", label="row_count")
+                out = c.call(owner, "GET", path, label="row_count")
             except SimError:
                 continue
-            n = None
-            if isinstance(out, dict):
-                for key in ("totalCount", "total", "count"):
-                    if isinstance(out.get(key), int):
-                        n = out[key]
-                        break
-                if n is None and isinstance(out.get("items"), list):
-                    n = len(out["items"])
+            n = _count_from(out, rule)
             if n is not None:
                 counts[module] = counts.get(module, 0) + n
-    return counts
+        for module, path in ROW_COUNT_PARTIAL:
+            try:
+                out = c.call(owner, "GET", path, label="row_count")
+            except SimError:
+                continue
+            if isinstance(out, list):
+                counts[module] = counts.get(module, 0) + len(out)
+                if module not in partial:
+                    partial.append(module)
+    return counts, partial
 
 
 def run_id_of(info: dict) -> str:
@@ -3138,6 +3188,10 @@ AVAIL_STATUSES = {429, 502, 503, 504}
 NETWORK_CODES = ("network", "timeout", "timed out", "connection", "urlerror", "socket")
 RAMP_BASE_REQUESTS = 200
 RAMP_MIN_REQUESTS = 40
+# The hourly soak keeps loading the site around the clock, so the workday curve
+# may only lift the busy hours: these floors hold every hour (decision 2026-12-07).
+LIVE_BUDGET_FLOOR = 60
+LIVE_WORKER_FLOOR = 2
 RAMP_MAX_REQUESTS = 600
 RAMP_AVAIL_LIMIT = 0.05
 RAMP_ANY_LIMIT = 0.30
@@ -3258,7 +3312,9 @@ def run_report_markdown(info: dict, counts: dict | None = None,
     lines = [f"# SIM run {run_id_of(info)}", "",
              f"- started: {started}Z",
              f"- finished: {(info.get('finished_at') or '')[:19].replace('T', ' ')}Z",
-             f"- mode: {info.get('mode')} - companies: {', '.join(info.get('scenarios') or [])}",
+             f"- mode: {info.get('mode')} - companies configured: {', '.join(info.get('scenarios') or [])}"
+             + (f"; driven in this run: {', '.join(info.get('agencies_touched') or [])}"
+                if info.get("agencies_touched") else ""),
              f"- requests: {len(events)} ({sum(1 for e in events if e.get('write'))} writes), "
              f"errors: {errs} ({rate*100:.1f}%)",
              f"- episodes: {info.get('mix_episodes', 0)} mixed + {info.get('episodes', 0)} random, "
@@ -3317,23 +3373,34 @@ def run_report_markdown(info: dict, counts: dict | None = None,
     else:
         lines.append("No failed requests in this run.")
     lines.append("")
-    lines.append("## Rows in the test database (at run start)")
-    lines.append("")
     if counts:
+        partial = info.get("row_counts_partial") or []
         prev_counts = (prev or {}).get("row_counts") or {}
+        lines.append("## Rows in the test database (at run start)")
+        lines.append("")
         lines.append("| table | rows | change since previous run |")
         lines.append("|---|---|---|")
         for mod, n in counts.items():
             base = prev_counts.get(mod)
             change = f"{n - base:+d}" if isinstance(base, int) else "-"
-            lines.append(f"| {mod} | {n} | {change} |")
+            shown = f">={n}" if mod in partial else str(n)
+            lines.append(f"| {mod} | {shown} | {change} |")
         lines.append("")
-        lines.append(f"Total: {sum(counts.values())} rows. Retention is off on purpose: the data "
-                     "is meant to accumulate so latency can be read against size.")
-    else:
-        lines.append("Row counts unavailable for this run (no database credentials and the "
-                     "list endpoints returned no total).")
-    lines.append("")
+        exact = sum(v for k, v in counts.items() if k not in partial)
+        lines.append(f"Total: {exact} rows. Retention is off on purpose: the data is meant to "
+                     "accumulate so latency can be read against size.")
+        if info.get("row_counts_note"):
+            note = str(info["row_counts_note"])
+            lines.append("")
+            lines.append(f"{note[:1].upper()}{note[1:]}; counts read from the "
+                         f"{info.get('row_counts_source') or 'database'}.")
+        if partial:
+            lines.append("")
+            lines.append("Lower bounds: " + ", ".join(partial) +
+                         " (the endpoint answers with a fixed page and ignores paging, so no "
+                         "total is available; kept out of the total).")
+        lines.append("")
+    # no counts: the section is left out rather than shown empty
     lines.append("## Host limits")
     lines.append("")
     lines.append(HOST_NOTE)
@@ -3595,6 +3662,8 @@ def main(argv: list[str]) -> int:
             encoding="utf-8")
     except OSError:
         pass
+    # the run is over: stamp the finish time before anything renders a report
+    info["finished_at"] = datetime.now(UTC).isoformat()
     if args.mode == "live":
         # one report per run: written next to the run JSON, appended to Notion,
         # and pushed to Slack only when the run itself went wrong
@@ -3620,8 +3689,6 @@ def main(argv: list[str]) -> int:
                     lines.append(f"`{e.get('endpoint')}` {e.get('status')} {e.get('error_code') or ''}"
                                  f" {(e.get('response') or '')[:120]}")
             info["slack"] = notify_slack("\n".join(lines[:12]))
-    info["finished_at"] = datetime.now(UTC).isoformat()
-
     if args.mode in ("live", "probe", "seed"):
         append_history(state_dir, info)
 
