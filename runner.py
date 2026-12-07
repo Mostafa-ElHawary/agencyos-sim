@@ -347,6 +347,7 @@ class Company:
         self.clients: list[dict] = []
         self.members: dict[str, str] = {}      # email -> userId
         self.member_names: dict[str, str] = {}  # email -> display name the app returned
+        self.member_roles: dict[str, str] = {}  # email -> role name the app returned
         self._tokens: dict[str, str] = {}
         self._perms: dict[str, set[str]] = {}   # email -> permissions from /api/identity/context
         self.agency: str | None = None
@@ -409,8 +410,25 @@ class Company:
                                 name=self.name_of(email))
 
     def refresh_members(self) -> None:
-        rows = self.call(self.personas[0]["email"], "GET", "/api/mentions/members", label="members") or []
-        self.members = {r.get("userName", ""): r.get("userId", "") for r in rows}
+        owner = self.personas[0]["email"]
+        try:
+            tm = self.call(owner, "GET",
+                           f"/api/tenant/agencies/{self.agency}/team-members?page=1&pageSize=200",
+                           label="team_members") or {}
+            for m in (tm.get("members") or []):
+                email = (m.get("email") or "").lower()
+                if not email:
+                    continue
+                self.members[email] = m.get("userId", "")
+                if m.get("fullName"):
+                    self.member_names[email] = m["fullName"]
+                if m.get("roleName"):
+                    self.member_roles[email] = m["roleName"]
+        except SimError:
+            pass
+        rows = self.call(owner, "GET", "/api/mentions/members", label="members") or []
+        for r in rows:
+            self.members.setdefault(r.get("userName", ""), r.get("userId", ""))
         # display names come from the app; nothing is invented here
         for r in rows:
             email = r.get("userName") or r.get("email") or ""
@@ -427,7 +445,7 @@ class Company:
     def user_id(self, email: str) -> str:
         if email not in self.members:
             self.refresh_members()
-        return self.members.get(email, "")
+        return self.members.get(email, "") or self.members.get(email.lower(), "")
 
 
 # ---------------------------------------------------------------------------
@@ -1318,7 +1336,15 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
     stamp = int(time.time())
     email = f"sim-owner-{stamp}@sim.test"
     password = "Sim-" + secrets.token_hex(8)          # never stored, never printed
-    box = None
+    terms, privacy = "1", "1"
+    try:
+        pol = api.request("GET", "/api/identity/signup-policy", label="signup_policy",
+                          actor=email, role="New owner") or {}
+        terms = str(pol.get("termsVersion") or terms)
+        privacy = str(pol.get("privacyVersion") or privacy)
+    except SimError:
+        pass
+    invitee
     try:
         box = Mailbox(f"sim-{stamp}-{secrets.token_hex(3)}")
         invitee = box.address
@@ -1330,8 +1356,9 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
                           payload={"firstName": "SIM", "lastName": f"Signup{stamp}",
                                    "email": email, "password": password,
                                    "country": "EG", "timezone": "Africa/Cairo", "currency": "EGP",
-                                   "hasAcceptedTerms": True, "termsVersion": "1",
-                                   "hasAcceptedPrivacyPolicy": True},
+                                   "hasAcceptedTerms": True, "termsVersion": terms,
+                                   "hasAcceptedPrivacyPolicy": True,
+                                   "privacyPolicyVersion": privacy},
                           write=True, label="register_owner", actor=email, role="New owner",
                           obj=f"SIM signup {stamp}")
         out["steps"].append({"step": "register", "agencyId": reg.get("agencyId") if isinstance(reg, dict) else None})
@@ -1412,12 +1439,20 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
 
 
 def _probe_call(c: Company, email: str, method: str, path: str, payload=None, label: str = "probe"):
-    """Did this persona get through? (True, detail) or (False, refusal text)."""
+    """Did this persona get through? (True, detail) or (False, refusal text).
+
+    Judged on the HTTP status alone: a 2xx means the call went through, any
+    other status means it did not. Soft mode is deliberately not used here,
+    because it returns the error body as if the call had succeeded.
+    """
     try:
-        c.call(email, method, path, payload, write=(method != "GET"), label=label, soft=True)
+        c.call(email, method, path, payload, write=(method != "GET"), label=label)
         return True, "call succeeded"
     except SimError as e:
-        return False, str(e)[:200]
+        msg = str(e)
+        m = re.search(r"-> (\d{3})", msg)
+        status = int(m.group(1)) if m else 0
+        return (0 < status < 400), msg[:200]
 
 
 def assert_revoked(c: Company, email: str, key: str, checks: list) -> list:
@@ -1447,7 +1482,7 @@ def story_permission_revocation(c: Company, rng: random.Random, key: str | None 
     The after-revocation check is asserted, never assumed: it re-reads the
     person's context and repeats the very call the grant opened.
     """
-    spec = (getattr(c, "scenario", {}) or {}).get("permissionStory") or {}
+    spec = (getattr(c, "sc", {}) or {}).get("permissionStory") or {}
     key = key or spec.get("key") or "members.view"
     path = path or spec.get("probePath") or f"/api/tenant/agencies/{c.agency}/team-members"
     out: dict = {"against": c.name, "story": title or "permission grant and revocation",
@@ -1513,7 +1548,7 @@ def story_hr_window(c: Company, rng: random.Random) -> dict:
     Same helper and the same after-revocation assertion as the member override
     story; only the permission and the guarded endpoint differ.
     """
-    spec = (getattr(c, "scenario", {}) or {}).get("hrStory") or {}
+    spec = (getattr(c, "sc", {}) or {}).get("hrStory") or {}
     key = spec.get("key") or "hr.view"
     path = spec.get("probePath") or "/api/hr/employees"
     return story_permission_revocation(c, rng, key=key, path=path,
@@ -1668,9 +1703,19 @@ def story_client_thread(c: Company, rng: random.Random) -> dict:
                              "who": c.name_of(owner) or owner})
     except SimError as e:
         out["blocked"].append(f"disable access: {e}")
+    # /me is designed to keep answering while access is disabled (it is how the
+    # client is told), so the test is that it reports Disabled, not that it fails.
+    try:
+        me_after = c.call(client, "GET", "/api/crm/client-portal/me", label="portal_me_disabled") or {}
+        out["steps"].append({"step": "client sees its access is off", "status": me_after.get("status")})
+        if str(me_after.get("status") or "").lower() != "disabled":
+            note_finding(f"portal access was disabled for {client} in {c.name} but the client's "
+                         f"own view still reports status '{me_after.get('status')}'")
+    except SimError as e:
+        out["steps"].append({"step": "client sees its access is off", "detail": str(e)[:160]})
+    # the data behind the portal must now be shut
     out["afterRevocation"] = assert_revoked(
         c, client, "portal access", [
-            ("GET", "/api/crm/client-portal/me", None, "reading its own portal access"),
             ("GET", "/api/crm/client-portal/approvals", None, "listing its approvals"),
             ("GET", "/api/crm/client-portal/requests", None, "listing its requests"),
         ])
