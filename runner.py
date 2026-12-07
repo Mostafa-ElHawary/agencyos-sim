@@ -906,6 +906,32 @@ def warmup(api: Api) -> dict:
     return {"status": status, "ms": ms, "cold": ms >= COLD_MS}
 
 
+STORY_ROTATION = ("permission", "hr", "client", "signup")
+
+
+def run_story_set(api: Api, companies: list[Company], slot: int, args) -> list:
+    """One story per live run, rotated by the hour, so a widened harness stays
+    inside the request cap instead of slowing the soak into uselessness."""
+    name = STORY_ROTATION[slot % len(STORY_ROTATION)]
+    out = []
+    for c in companies:
+        if not REC.budget_left():
+            out.append({"against": c.name, "story": name, "skipped": "request cap reached"})
+            continue
+        try:
+            if name == "permission":
+                out.append(story_permission_revocation(c, random.Random(random.random())))
+            elif name == "hr":
+                out.append(story_hr_window(c, random.Random(random.random())))
+            elif name == "client":
+                out.append(story_client_thread(c, random.Random(random.random())))
+            else:
+                out.append(story_signup(api, c, random.Random(random.random())))
+        except SimError as e:
+            out.append({"against": c.name, "story": name, "blocked": [str(e)], "steps": []})
+    return out
+
+
 def mode_live(api: Api, companies: list[Company], args) -> dict:
     moment = now_cairo()
     weight = weight_for(moment)
@@ -935,6 +961,9 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
             except Exception:  # noqa: BLE001
                 pass
     info["episodes"] = i
+    if not getattr(args, "no_stories", False):
+        info["story"] = run_story_set(api, companies, moment.hour, args)
+    info["findings"] = list(FINDINGS)
     return info
 
 
@@ -1831,16 +1860,46 @@ def stats_for(events: list[dict]) -> dict:
     return out
 
 
+def story_lines(entries: list) -> list[str]:
+    """One plain line per step for the stories these runs carried out.
+
+    Person, role, action and outcome where the step recorded them; a blocked
+    step says blocked and why, and an after-revocation check says what it saw.
+    """
+    out: list[str] = []
+    for entry in entries:
+        stamp = (entry.get("started_at") or "")[:16].replace("T", " ")
+        for key, title in (("signup", "a new company signs up and invites someone"),
+                           ("permissionStory", "a permission granted then removed"),
+                           ("hrWindow", "HR visibility for a period, then removed"),
+                           ("clientThread", "one client through a project")):
+            for st in entry.get(key) or []:
+                out.append(f"{stamp}Z - {st.get('against', '')} - "
+                           f"{st.get('story') or title}")
+                for step in st.get("steps") or []:
+                    bits = [f"{k}={v}" for k, v in step.items()
+                            if k != "step" and v not in (None, "", [], {})]
+                    out.append("    " + str(step.get("step", ""))
+                               + (": " + ", ".join(bits) if bits else ""))
+                for b in st.get("blocked") or []:
+                    out.append("    blocked: " + str(b))
+                for a in st.get("afterRevocation") or []:
+                    out.append("    after revocation: " + str(a.get("check"))
+                               + " -> " + ("STILL ALLOWED" if a.get("stillAllowed") else "refused"))
+    return out
+
+
 def build_report(state_dir: Path, hours: int = 24) -> dict:
     hist = read_history(state_dir)
     now = datetime.now(UTC)
     win_start = now - timedelta(hours=hours)
     prev_start = win_start - timedelta(hours=hours)
-    cur, prev = [], []
+    cur, prev, cur_entries = [], [], []
     cold_starts = 0
     for entry in hist:
         ts = datetime.fromisoformat(entry["started_at"])
         if ts >= win_start:
+            cur_entries.append(entry)
             cur.extend(entry.get("events", []))
             cold_starts += 1 if entry.get("cold_start") else 0
         elif ts >= prev_start:
@@ -1892,6 +1951,17 @@ def build_report(state_dir: Path, hours: int = 24) -> dict:
         "top10_slowest": [{"endpoint": ep, **s} for ep, s in slow],
         "new_errors": new_errors,
         "alerts": alerts,
+        "stories": story_lines(cur_entries),
+        "findings": sorted({f for e in cur_entries for f in (e.get("findings") or [])}),
+        "blocked_steps": sum(1 for e in cur_entries
+                             for k in ("signup", "permissionStory", "hrWindow", "clientThread")
+                             for st in (e.get(k) or []) for _ in (st.get("blocked") or [])),
+        "coverage": {
+            "endpoints": len(cur_stats),
+            "stories_run": sum(1 for e in cur_entries
+                               for k in ("signup", "permissionStory", "hrWindow", "clientThread")
+                               for _ in (e.get(k) or [])),
+        },
     }
 
 
@@ -1904,6 +1974,17 @@ def report_markdown(rep: dict) -> str:
     if rep["alerts"]:
         lines.append("## Alerts")
         lines += [f"- {a}" for a in rep["alerts"]]
+        lines.append("")
+    if rep.get("stories"):
+        lines.append("## What the runs did, in order")
+        lines.append("")
+        lines.append("```")
+        lines += rep["stories"]
+        lines.append("```")
+        lines.append("")
+    if rep.get("findings"):
+        lines.append("## Findings")
+        lines += [f"- {f}" for f in rep["findings"]]
         lines.append("")
     lines.append("## Endpoints (cold starts excluded)")
     lines.append("")
@@ -1921,6 +2002,13 @@ def report_markdown(rep: dict) -> str:
         lines.append("## New errors")
         for k, v in rep["new_errors"].items():
             lines.append(f"- {k} x{v['count']}: {v['sample']}")
+    cov = rep.get("coverage") or {}
+    lines.append("")
+    lines.append("## What this window did not cover")
+    lines.append("")
+    lines.append(f"{cov.get('stories_run', 0)} stories ran against {cov.get('endpoints', 0)} endpoints; "
+                 f"{rep.get('blocked_steps', 0)} steps ended blocked and are listed above as blocked, "
+                 "not as passing. Modules with no story yet are not exercised by this window.")
     return "\n".join(lines)
 
 
@@ -1994,6 +2082,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--rounds", type=int, default=2, help="probe mode: rounds over the read list")
     ap.add_argument("--hours", type=int, default=24, help="report window")
     ap.add_argument("--force", action="store_true", help="run even in the overnight idle window")
+    ap.add_argument("--no-stories", action="store_true",
+                    help="live mode: skip the rotated story for this run")
     ap.add_argument("--print-markdown", action="store_true")
     ap.add_argument("--out", default="", help="write the run JSON here")
     args = ap.parse_args(argv)
