@@ -783,6 +783,7 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
 # seed: make every screen a story touches show real data
 # ---------------------------------------------------------------------------
 SEED_TASK_STATES = ["ToDo", "InProgress", "Review", "Done"]
+_SEED_DIAG: list[dict] = []
 SEED_CONTENT_STATES = ["Idea", "Writing", "Review", "ClientApproval", "Published"]
 SEED_LEAD_STATES = ["New", "Contacted", "Qualified", "ProposalSent", "Negotiation"]
 
@@ -804,6 +805,20 @@ def _persona(c: Company, key: str) -> str:
         if p.get("key") == key:
             return p["email"]
     return c.personas[0]["email"]
+
+
+def _actor_for(c: Company, need: tuple[str, ...], prefer: tuple[str, ...] = ()) -> str | None:
+    """The first persona that actually holds the permission the API checks."""
+    order = list(prefer) + [k for k in PERSONA_ORDER if k not in prefer]
+    for key in order:
+        email = _persona(c, key)
+        if email and c.can(email, need):
+            return email
+    for persona in c.personas:
+        email = persona.get("email")
+        if email and c.can(email, need):
+            return email
+    return None
 
 
 def _reviewer_email(c: Company, actor: str) -> str | None:
@@ -866,6 +881,8 @@ def _seed_task(c: Company, rng: random.Random, project_id: str, state: str,
             "estimatedHours": rng.choice([2, 3, 5]), "description": f"{TAG} simulated task", "tags": TAG}
     out = c.call(creator, "POST", "/api/tasks", body, write=True, label="seed_task")
     tid = out.get("id")
+    _SEED_DIAG.append({"state": state, "uid": bool(uid), "assignee": out.get("assigneeUserId"),
+                       "projectId": project_id, "id": tid})
     if not tid:
         return None
     if state != "ToDo":
@@ -933,6 +950,19 @@ def seed_company(c: Company, rng: random.Random) -> dict:
         client_id = c.clients[0]["id"] if c.clients else None
     _ensure_members(c, project_id, [designer, copy, am, pm])
 
+    # Roles differ per agency: resolve every actor from the permissions the app
+    # actually grants, never from an assumed role name.
+    content_by = _actor_for(c, ("content.create",), ("am", "designer", "copy", "pm"))
+    lead_by = _actor_for(c, ("clients.create",), ("sales", "am", "owner"))
+    lead_view = _actor_for(c, ("clients.view",), ("sales", "am", "owner"))
+    inv_by = _actor_for(c, ("finance.create",), ("finance", "am", "owner"))
+    inv_view = _actor_for(c, ("finance.view",), ("finance", "am", "owner"))
+    out["actors"] = {"content": content_by, "lead": lead_by, "invoice": inv_by}
+    for label, who in (("content.create", content_by), ("clients.create", lead_by),
+                       ("finance.create", inv_by), ("finance.view", inv_view)):
+        if not who:
+            out["blocked"].append(f"{label}: no persona in this scenario holds it")
+
     reviewer = _reviewer_email(c, designer)
     task_ids = []
     for state in SEED_TASK_STATES:
@@ -944,22 +974,21 @@ def seed_company(c: Company, rng: random.Random) -> dict:
         if tid:
             task_ids.append((state, tid))
     out["created"]["tasks"] = len(task_ids)
+    out["task_diag"] = _SEED_DIAG[-4:]
 
     for state in SEED_CONTENT_STATES:
-        made = None
-        for creator in dict.fromkeys([am, pm]):
-            try:
-                made = _seed_content(c, rng, project_id, client_id, state, creator)
-                break
-            except SimError as e:
-                last = e
-        if made:
-            continue
-        out["blocked"].append(f"content {state}: {last}")
-        break
-    for state in SEED_LEAD_STATES:
+        if not content_by:
+            break
         try:
-            _seed_lead(c, rng, state, sales)
+            _seed_content(c, rng, project_id, client_id, state, content_by)
+        except SimError as e:
+            out["blocked"].append(f"content {state}: {e}")
+            break
+    for state in SEED_LEAD_STATES:
+        if not lead_by:
+            break
+        try:
+            _seed_lead(c, rng, state, lead_by)
         except SimError as e:
             out["blocked"].append(f"lead {state}: {e}")
             break
@@ -977,7 +1006,7 @@ def seed_company(c: Company, rng: random.Random) -> dict:
 
     # invoices are known-broken until the deploy applies migrations: record, do not fake
     try:
-        c.call(am, "POST", "/api/finance/invoices",
+        c.call(inv_by or am, "POST", "/api/finance/invoices",
                {"clientAccountId": client_id, "projectId": project_id, "taxRate": 14,
                 "currency": c.currency, "issueDateUtc": datetime.now(UTC).isoformat(),
                 "dueDateUtc": (datetime.now(UTC) + timedelta(days=14)).isoformat(),
@@ -990,19 +1019,27 @@ def seed_company(c: Company, rng: random.Random) -> dict:
 
     # what each persona now sees on their screen
     screens = {
-        "tasks.pm": (pm, "/api/tasks", ("tasks",)),
+        "tasks.pm": (_actor_for(c, ("tasks.view",), ("pm",)) or pm, "/api/tasks", ("tasks",)),
         "tasks.designer": (designer, "/api/tasks", ("tasks",)),
-        "content.kanban": (am, "/api/content/kanban", ()),
-        "leads.sales": (sales, "/api/crm/leads", ("leads", "items")),
-        "invoices.finance": (finance, "/api/finance/invoices", ("invoices", "items")),
-        "timesheet.designer": (designer, "/api/timetracking/entries", ("entries", "items")),
+        "content.kanban": (_actor_for(c, ("content.view",), ("am", "designer")) or am,
+                           "/api/content/kanban", ()),
+        "leads.sales": (lead_view, "/api/crm/leads", ("leads", "items")),
+        "invoices.finance": (inv_view, "/api/finance/invoices", ("invoices", "items")),
+        "timesheet.designer": (_actor_for(c, ("timetracking.view",), ("designer",)) or designer,
+                               "/api/timetracking/entries", ("entries", "items")),
         "projects.pm": (pm, "/api/projects", ("projects", "items")),
         "dashboard.owner": (owner, "/api/dashboard/owner", ()),
     }
     for label, (email, path, keys) in screens.items():
+        if not email:
+            out["screens"][label] = "no persona holds the read permission"
+            continue
         try:
-            rows = _rows(c.call(email, "GET", path, label=f"screen:{label}"), *keys)
-            out["screens"][label] = len(rows) if rows else 0
+            body = c.call(email, "GET", path, label=f"screen:{label}")
+            if isinstance(body, dict) and not _rows(body, *keys):
+                out["screens"][label] = f"ok ({len(body)} fields, object response)"
+            else:
+                out["screens"][label] = len(_rows(body, *keys))
         except SimError as e:
             out["screens"][label] = f"error: {e}"
     return out
