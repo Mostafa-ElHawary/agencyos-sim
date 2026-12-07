@@ -960,7 +960,8 @@ PROFILE_STEPS = {
                    ("designer", "complete_task"), ("pm", "read")),
     "content_heavy": (("copy", "create_content"), ("copy", "create_content"),
                       ("am", "submit_content"), ("am", "approve_content"), ("am", "read")),
-    "finance_heavy": (("finance", "create_invoice"), ("finance", "send_invoice"),
+    "finance_heavy": (("pm", "create_project"), ("finance", "create_invoice"),
+                      ("finance", "send_invoice"),
                       ("finance", "record_payment"), ("finance", "create_expense"),
                       ("finance", "read")),
     "crm_heavy": (("sales", "create_lead"), ("sales", "create_lead"), ("am", "create_project"),
@@ -1099,6 +1100,22 @@ def build_episode(c: Company, rng: random.Random) -> list[tuple[str, str]]:
     return steps
 
 
+REFUSED_PERMS = (("/api/projects", "projects.create"), ("/api/tasks", "tasks.create"),
+                 ("/api/content", "content.create"), ("/api/finance/invoices", "finance.create"),
+                 ("/api/finance/expenses", "finance.create"), ("/api/crm/leads", "clients.create"),
+                 ("/api/timetracking/entries", "timetracking.manage"))
+
+
+def refused_permission(message: str) -> str:
+    """The permission a 403 is missing, from the endpoint the app named."""
+    if "403" not in message:
+        return ""
+    for prefix, perm in REFUSED_PERMS:
+        if prefix in message:
+            return perm
+    return ""
+
+
 def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> int:
     """One company story, with each step's permission granted for the step and
     revoked after it, instead of the step being moved to whoever holds it."""
@@ -1134,8 +1151,26 @@ def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> i
         try:
             impl(c, p, bag, rng)
             done += 1
-        except SimError:
-            pass          # recorded as a metric; a broken step must not kill the burst
+        except SimError as first:
+            # a step the role refuses is not a failure: the owner grants the
+            # permission the refused call needs, the persona signs in again, the
+            # step runs once more, and the finally block revokes it
+            perm = refused_permission(str(first))
+            if not perm or email == owner or granted:
+                pass      # recorded as a metric; a broken step must not kill the burst
+            else:
+                uid = c.user_id(email)
+                override = (f"/api/tenant/agencies/{c.agency}/team-members/{uid}"
+                            "/permission-overrides")
+                try:
+                    c.call(owner, "PUT", override, {"granted": [perm], "denied": []},
+                           write=True, label="episode_grant")
+                    c.drop_token(email)
+                    granted = perm
+                    impl(c, p, bag, rng)
+                    done += 1
+                except SimError:
+                    pass
         except Exception:  # noqa: BLE001
             REC.add(endpoint=f"runner {action}", status=0, ms=0, error="runner_exception",
                     error_code="runner_exception", write=False, cold=False, label=action,
