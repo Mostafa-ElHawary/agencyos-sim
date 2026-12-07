@@ -317,6 +317,7 @@ class Api:
                 error=err, error_code=code, write=write, cold=cold,
                 label=label or "", response=scrub(body) if err else "",
                 actor=actor or "", role=role or "", obj=obj or "", company=company or "",
+                agency_id=agency or "",
                 name=name or "", detail=detail or "")
         if err:
             raise SimError(f"{method} {path} -> {status} {code} {scrub(body, 160)}")
@@ -3351,6 +3352,17 @@ def run_report_markdown(info: dict, counts: dict | None = None,
             p50 = ms[len(ms) // 2]
             p95 = ms[min(len(ms) - 1, int(len(ms) * 0.95))]
             lines.append(f"| {comp} | {d['requests']} | {d['writes']} | {d['errors']} | {p50}ms | {p95}ms |")
+    missing = [e for e in events
+               if "client not found in this agency"
+               in f"{e.get('error_code') or ''} {e.get('response') or ''}".lower()]
+    if missing:
+        lines.append("")
+        lines.append("## Client reported missing (defect, every occurrence)")
+        lines.append("")
+        for e in missing:
+            lines.append(f"- {e.get('ts')} | {e.get('endpoint')} | role {e.get('role') or '-'} | "
+                         f"{e.get('actor') or '-'} | agency {e.get('agency_id') or '-'} | "
+                         f"{e.get('company') or '-'} | {e.get('obj') or '-'}")
     if info.get("fatal"):
         lines.append(f"- **run failed**: {info['fatal']}")
     if info.get("skipped"):
@@ -3461,6 +3473,13 @@ def run_alert(state_dir: Path, info: dict) -> dict | None:
         return {"level": "error",
                 "reason": "host availability failures: "
                           + ", ".join(f"{k} x{v}" for k, v in codes.items())}
+    missing_client = [e for e in events
+                      if "client not found in this agency"
+                      in f"{e.get('error_code') or ''} {e.get('response') or ''}".lower()]
+    if missing_client:
+        return {"level": "error",
+                "reason": f"client reported missing on {len(missing_client)} request(s) although the "
+                          f"client exists in that agency (404 'Client not found in this agency.')"}
     passed_before: set = set()
     failed_before: set = set()
     for h in read_history(state_dir):
