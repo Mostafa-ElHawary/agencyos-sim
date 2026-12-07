@@ -7,7 +7,9 @@ branch="${GITHUB_REF_NAME:-main}"
 
 git config user.name "sim-bot"
 git config user.email "sim-bot@users.noreply.github.com"
-git add reports
+# .gitignore ignores run/report JSON by name at the repo root; reports/ must
+# keep them, so force-add the report tree only.
+git add -f reports
 
 if git diff --cached --quiet; then
   echo "no report changes to commit"
