@@ -148,7 +148,7 @@ jobs:
             --out-dir "reports/$(date -u +%F)/${{ github.run_id }}" \
             --state-dir state \
             --mode "${{ inputs.mode || 'scheduled' }}" \
-            --file run.json --file probe.json --file seed.json
+            --file run.json --file probe.json --file seed.json --file narrative.md
 
       # Quiet bursts stay in the cache; only alert runs get a permanent commit.
       - name: Commit report files
