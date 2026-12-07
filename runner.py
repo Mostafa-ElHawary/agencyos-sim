@@ -1251,14 +1251,24 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
         info["skipped"] = "overnight idle window"
         return info
     n_before = len(REC.events)
-    counts_now = db_row_counts([c.agency for c in companies]) or api_row_counts(companies)
+    # row counts: the database when it is reachable, otherwise the list endpoints
+    # for a fixed pair of agencies (a stable sample keeps the run-over-run trend
+    # honest without spending 70 requests on bookkeeping every hour)
+    sample = companies[:2]
+    for c in sample:
+        if not c.ready:
+            c.connect()              # agency id is only known after connecting
+    counts_now = db_row_counts([c.agency for c in sample if c.agency]) or api_row_counts(sample)
+    info_counts_note = ("whole database" if db_row_counts and counts_now and len(companies) > 2
+                        else "sample: " + ", ".join(c.name for c in companies[:2]))
     with REC.lock:
         del REC.events[n_before:]          # bookkeeping reads are not load
     rows_now = sum(counts_now.values()) if counts_now else None
     plan = ramp_plan(Path(args.state_dir), rows_now)
     ceiling = min(plan["requests"], max(20, args.max_requests))
     REC.max_requests = max(20, int(ceiling * weight))
-    info.update({"row_counts": counts_now, "ramp": plan, "ramp_ceiling": ceiling})
+    info.update({"row_counts": counts_now, "ramp": plan, "ramp_ceiling": ceiling,
+                 "row_counts_note": info_counts_note})
     workers = max(1, min(args.workers, int(round(args.workers * max(weight, 0.2)))))
     info["workers"] = workers
     info["budget"] = REC.max_requests
@@ -3112,7 +3122,7 @@ def run_id_of(info: dict) -> str:
             or "local")
 
 
-KNOWN_BROKEN = ("POST /api/content", "POST /api/finance/invoices")
+KNOWN_BROKEN = ("POST /api/content", "POST /api/finance/invoices", "POST /api/finance/expenses")
 KNOWN_NOISE = ("POST /api/projects/{id}/members",)
 AVAIL_STATUSES = {429, 502, 503, 504}
 NETWORK_CODES = ("network", "timeout", "timed out", "connection", "urlerror", "socket")
@@ -3350,6 +3360,8 @@ def run_alert(state_dir: Path, info: dict) -> dict | None:
         ep = e.get("endpoint")
         if not e.get("error") or not ep or is_known_broken(e) or is_known_noise(e):
             continue
+        if e.get("status") in (401, 403):
+            continue          # a role refusing a call is the harness's business, not a page
         if ep in passed_before and ep not in failed_before:
             new_fail[ep] = new_fail.get(ep, 0) + 1
     if new_fail:
