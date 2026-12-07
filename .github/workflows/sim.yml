@@ -58,7 +58,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: state
-          key: sim-state-${{ github.run_id }}-${{ github.run_attempt }}
+          key: sim-state-${{ github.run_id }}-${{ github.job }}
           restore-keys: |
             sim-state-
 
@@ -103,7 +103,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: state
-          key: sim-state-${{ github.run_id }}-${{ github.run_attempt }}
+          key: sim-state-${{ github.run_id }}-${{ github.job }}
           restore-keys: |
             sim-state-
       - uses: actions/setup-python@v5
