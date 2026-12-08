@@ -1281,7 +1281,7 @@ MODULE_NAMES = ("contracts", "ai", "admin", "platformsecurity", "campaign",
 # floor so module coverage never starves the mix it was added to
 MODULE_COST = {"contracts": 33, "ai": 16, "admin": 12, "platformsecurity": 14,
                "campaign": 12, "collaboration": 10, "operations": 32, "resource": 24,
-               "portal": 10, "billing": 11, "notifications": 4, "hr": 9, "hrself": 18}
+               "portal": 10, "billing": 12, "notifications": 7, "hr": 11, "hrself": 18}
 # the writes that must leave a notification behind, so the assertion does not
 # count a settings change or a portal comment as one that should have
 NOTIFY_LABELS = {"create_project", "create_task", "create_content", "create_invoice",
@@ -1390,7 +1390,8 @@ def _note_roles(c: "Company", out: dict, emails) -> None:
 
 def episode_portal(c: "Company", run_start: str) -> dict:
     """What the customer sees: the client portal driven as this company's client."""
-    out = {"module": "portal", "company": c.name, "expectations": [], "skipped": [], "roles": []}
+    out = {"module": "portal", "company": c.name, "expectations": [], "skipped": [], "roles": [],
+           "notes": []}
     client = _persona_by_role(c, "Client")
     if not client:
         out["skipped"].append("this scenario has no Client persona")
@@ -1431,6 +1432,8 @@ def episode_portal(c: "Company", run_start: str) -> dict:
          want=200 if can_invoices else 403, label="portal_invoices",
          note="" if can_invoices else
          "this client's portal profile has canViewInvoices false, so 403 is correct")
+    _try(c, client, "GET", "/api/crm/clients", out, want=403, label="portal_clients_refused",
+         note="a client portal user holds no agency CRM key; the portal is their only surface")
     owner = c.personas[0]["email"]
     if account:
         # the access screen is a list filtered by account, not a path segment:
@@ -1450,7 +1453,8 @@ def episode_billing(c: "Company", run_start: str) -> dict:
     Nothing here charges, changes the plan, changes auto-renew or redeems a
     coupon: those are recorded as not covered instead of called.
     """
-    out = {"module": "billing", "company": c.name, "expectations": [], "skipped": [], "roles": []}
+    out = {"module": "billing", "company": c.name, "expectations": [], "skipped": [], "roles": [],
+           "notes": []}
     owner = c.personas[0]["email"]
     _try(c, owner, "GET", "/api/subscriptions/me", out, label="billing_subscription")
     for label, path in (("billing_overview", "/api/subscriptions/my-overview"),
@@ -1482,9 +1486,15 @@ def episode_billing(c: "Company", run_start: str) -> dict:
     else:
         out["skipped"].append("settings read did not return a density, so the update path "
                               "was not exercised")
+    _try(c, owner, "GET", "/api/admin/subscriptions/plans", out, want=403,
+         label="billing_platform_admin_refused",
+         note="that surface needs platform.billing.view, which an agency Owner does not hold")
     out["skipped"].append("billing writes not covered by policy: no charge, no plan change, "
                           "no auto-renew change, no coupon redemption, and no payment-method "
                           "read endpoint exists to call")
+    out["notes"].append("no invoice is paid here: a paid invoice cannot be cancelled (409, "
+                        "refund first) and there is no refund route to undo it, so the episode "
+                        "stays on reads and the settings path")
     _note_roles(c, out, [owner])
     return out
 
@@ -1492,17 +1502,32 @@ def episode_billing(c: "Company", run_start: str) -> dict:
 def episode_notifications(c: "Company", run_start: str) -> dict:
     """The notification list, the unread count, mark-read, and the assertion that
     a write in this run produced a notification."""
-    out = {"module": "notifications", "company": c.name, "expectations": [], "skipped": [], "roles": []}
+    out = {"module": "notifications", "company": c.name, "expectations": [], "skipped": [], "roles": [],
+           "notes": []}
     owner = c.personas[0]["email"]
     rows = _try(c, owner, "GET", "/api/notifications", out, label="notif_list")
     _try(c, owner, "GET", "/api/notifications/unread-count", out, label="notif_unread")
     items = rows if isinstance(rows, list) else (rows or {}).get("items") or []
     unread = [n for n in items if not n.get("isRead")]
+    before = None
+    count = _try(c, owner, "GET", "/api/notifications/unread-count", out, label="notif_unread_before")
+    if isinstance(count, dict):
+        before = count.get("count", count.get("unread"))
+    elif isinstance(count, int):
+        before = count
     if unread:
         _try(c, owner, "POST", f"/api/notifications/{unread[0]['id']}/read", out,
              write=True, want=(200, 204), label="notif_mark_read")
     else:
         out["skipped"].append("no unread notification to mark read")
+    _try(c, owner, "POST", "/api/notifications/read-all", out, write=True,
+         want=(200, 204), label="notif_read_all")
+    after = _try(c, owner, "GET", "/api/notifications/unread-count", out,
+                 label="notif_unread_after")
+    after_v = (after.get("count", after.get("unread")) if isinstance(after, dict)
+               else after if isinstance(after, int) else None)
+    if before is not None and after_v is not None:
+        _check(c, out, owner, "marking everything read empties the unread count", 0, after_v)
     start = _ts(run_start)
     wrote = [e for e in list(REC.events)
              if e.get("company") == c.name and e.get("write") and _ts(e.get("ts"))
@@ -1527,7 +1552,8 @@ def episode_notifications(c: "Company", run_start: str) -> dict:
 
 def episode_hr(c: "Company", run_start: str) -> dict:
     """HR reads as the owner, then the known defect: hr.view granted, still 403."""
-    out = {"module": "hr", "company": c.name, "expectations": [], "skipped": [], "roles": []}
+    out = {"module": "hr", "company": c.name, "expectations": [], "skipped": [], "roles": [],
+           "notes": []}
     owner = c.personas[0]["email"]
     _try(c, owner, "GET", "/api/hr/employees", out, label="hr_employees")
     _try(c, owner, "GET", "/api/hr/settings", out, label="hr_settings")
@@ -1537,10 +1563,28 @@ def episode_hr(c: "Company", run_start: str) -> dict:
     if not who:
         out["skipped"].append("no non-owner persona to hold hr.view")
         return out
+    dept = _try(c, owner, "POST", "/api/hr/departments", out, write=True, label="hr_department_create",
+                payload={"name": f"{MARK}department-{random.randint(1000, 9999)}",
+                         "description": f"{TAG} episode department"})
+    dept_id = (dept or {}).get("id") if isinstance(dept, dict) else None
+    if dept_id:
+        depts = _try(c, owner, "GET", "/api/hr/departments", out, label="hr_departments")
+        d_rows = depts if isinstance(depts, list) else (depts or {}).get("items") or []
+        _check(c, out, owner, "the department is on the roster's department list", True,
+               any(isinstance(d, dict) and str(d.get("id")) == str(dept_id) for d in d_rows))
+        _try(c, owner, "DELETE", f"/api/hr/departments/{dept_id}", out, write=True,
+             want=(200, 204), label="hr_department_delete")
+    else:
+        out["skipped"].append("the department could not be created, so its removal was not driven")
     uid = c.user_id(who)
     if not uid:
         out["skipped"].append("no user id for the persona, so the override cannot be set")
         return out
+    _try(c, who, "POST", "/api/hr/employees", out, write=True, want=403,
+         label="hr_employee_create_refused",
+         payload={"userId": str(uid), "fullName": f"{MARK}not-allowed",
+                  "position": "Designer", "weeklyCapacityHours": 40},
+         note="adding someone to the roster needs hr.manage, which a team member does not hold")
     override = f"/api/tenant/agencies/{c.agency}/team-members/{uid}/permission-overrides"
     try:
         held_before = "hr.view" in c.perms_of(who)
