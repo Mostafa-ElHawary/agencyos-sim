@@ -1276,13 +1276,13 @@ def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> i
 # coverage.
 MODULE_NAMES = ("contracts", "ai", "admin", "platformsecurity", "campaign",
                 "collaboration", "operations", "resource",
-                "portal", "billing", "notifications", "hr", "hrself", "finance", "crm", "projects", "taskmanagement", "content")
+                "portal", "billing", "notifications", "hr", "hrself", "finance", "crm", "projects", "taskmanagement", "content", "timetracking")
 # requests one episode costs per company, measured, used to raise the budget
 # floor so module coverage never starves the mix it was added to
 MODULE_COST = {"contracts": 33, "ai": 16, "admin": 12, "platformsecurity": 14,
                "campaign": 12, "collaboration": 10, "operations": 32, "resource": 24,
                "portal": 10, "billing": 12, "notifications": 7, "hr": 11, "hrself": 18,
-               "finance": 12, "crm": 16, "projects": 20, "taskmanagement": 16, "content": 16}
+               "finance": 12, "crm": 16, "projects": 20, "taskmanagement": 16, "content": 16, "timetracking": 16}
 # the writes that must leave a notification behind, so the assertion does not
 # count a settings change or a portal comment as one that should have
 NOTIFY_LABELS = {"create_project", "create_task", "create_content", "create_invoice",
@@ -3003,6 +3003,73 @@ def episode_content(c: "Company", run_start: str) -> dict:
     return out
 
 
+def episode_timetracking(c: "Company", run_start: str) -> dict:
+    """TimeTracking: a logged entry, a timer, and who may approve either.
+
+    A Designer holds timetracking.manage, so they log an entry, edit it, run the timer start to
+    stop, and delete the entry again; a Project Manager holds only timetracking.view, so
+    approving an entry is refused for them. Both the entry and the timer are closed by the
+    episode, so nothing is left running.
+    """
+    out = {"module": "timetracking", "company": c.name, "expectations": [], "skipped": [],
+           "roles": [], "notes": []}
+    owner = c.personas[0]["email"]
+    doer = _persona_by_role(c, "Designer") or _persona_by_role(c, "Copywriter")
+    viewer = _persona_by_role(c, "Project Manager")
+    if not doer:
+        out["skipped"].append("no team member with timetracking.manage in this company")
+        return out
+    _note_roles(c, out, [doer, owner] + ([viewer] if viewer else []))
+    projects = _try(c, doer, "GET", "/api/projects", out, label="tt_projects")
+    prows = (projects or {}).get("projects") or [] if isinstance(projects, dict) else []
+    project = next((p for p in prows if isinstance(p, dict) and p.get("id")), None)
+    today = datetime.now(UTC).date()
+    entry = _try(c, doer, "POST", "/api/timetracking/entries", out, write=True,
+                 label="tt_entry_create",
+                 payload={"entryDate": f"{today}T00:00:00Z", "hours": 2,
+                          "entryType": "Billable", "description": f"{TAG} episode time entry",
+                          "taskId": None, "projectId": project.get("id") if project else None})
+    eid = (entry or {}).get("id") if isinstance(entry, dict) else None
+    if eid:
+        _try(c, doer, "PUT", f"/api/timetracking/entries/{eid}", out, write=True,
+             want=(200, 204), label="tt_entry_update",
+             payload={"id": eid, "entryDate": f"{today}T00:00:00Z", "hours": 3,
+                      "entryType": "Billable", "description": f"{TAG} episode time entry, edited",
+                      "taskId": None, "projectId": project.get("id") if project else None})
+        listed = _try(c, doer, "GET", "/api/timetracking/entries", out, label="tt_entries")
+        rows = listed if isinstance(listed, list) else (listed or {}).get("items") or []
+        row = next((r for r in rows if isinstance(r, dict) and str(r.get("id")) == str(eid)), None)
+        if row:
+            _check(c, out, doer, "the edit is what the entry reports", 3.0,
+                   float(row.get("hours") or 0))
+        if viewer:
+            _try(c, viewer, "POST", f"/api/timetracking/entries/{eid}/approve", out, write=True,
+                 want=403, label="tt_approve_refused",
+                 note="approving a time entry needs timetracking.manage; a Project Manager holds "
+                      "only timetracking.view")
+        _try(c, doer, "DELETE", f"/api/timetracking/entries/{eid}", out, write=True,
+             want=(200, 204), label="tt_entry_delete")
+        after = _try(c, doer, "GET", "/api/timetracking/entries", out, label="tt_entries_after")
+        arows = after if isinstance(after, list) else (after or {}).get("items") or []
+        _check(c, out, doer, "the deleted entry is gone", True,
+               not any(isinstance(r, dict) and str(r.get("id")) == str(eid) for r in arows))
+    else:
+        out["skipped"].append("the time entry could not be created, so its lifecycle was not driven")
+    timer = _try(c, doer, "POST", "/api/timetracking/timer/start", out, write=True,
+                 label="tt_timer_start",
+                 payload={"taskId": None, "projectId": project.get("id") if project else None})
+    tid = (timer or {}).get("id") if isinstance(timer, dict) else None
+    if tid:
+        _try(c, doer, "GET", "/api/timetracking/timer/active", out, label="tt_timer_active")
+        _try(c, doer, "POST", "/api/timetracking/timer/stop", out, write=True,
+             want=(200, 201, 204), label="tt_timer_stop", payload={"timerId": tid},
+             note="the episode stops the timer it started, so nothing is left running")
+    else:
+        out["skipped"].append("the timer did not start, so stopping it was not driven")
+    out["notes"].append("the entry is deleted by the episode and the timer is stopped by it")
+    return out
+
+
 MODULE_EPISODES = {"portal": episode_portal, "billing": episode_billing,
                    "notifications": episode_notifications, "hr": episode_hr,
                    "contracts": episode_contracts,
@@ -3013,7 +3080,7 @@ MODULE_EPISODES = {"portal": episode_portal, "billing": episode_billing,
                    "resource": episode_resource, "finance": episode_finance,
                    "crm": episode_crm, "projects": episode_projects,
                    "taskmanagement": episode_taskmanagement,
-                   "content": episode_content}
+                   "content": episode_content, "timetracking": episode_timetracking}
 
 
 # ---------------------------------------------------------------------------

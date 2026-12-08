@@ -1,22 +1,22 @@
 ## What happened
 
 ```
-13:14:57  system signed in
-13:14:58  system loaded their workspace context
-13:14:59  Owner owner read GET /api/tenant/agencies/{id}/team-members
-13:14:59  Owner owner read GET /api/tenant/agencies/{id}/team-members
-13:15:00  Karim Nasser (Owner) listed the people in the workspace
-13:15:01  Karim Nasser (Owner) opened the client list
-13:15:01  Karim Nasser (Owner) read GET /api/crm/clients
-13:15:02  system signed in
-13:15:03  Staff Designer (Designer) read GET /api/projects
-13:15:03  Staff Designer (Designer) wrote POST /api/content SIM-content-5081
-13:15:04  Staff Designer (Designer) wrote POST /api/content/{id}/submit-review  -> FAILED 403 FORBIDDEN {"error":"FORBIDDEN","message":"Your role does not allow this action.","permission":"content.publish"}
-13:15:05  Karim Nasser (Owner) wrote POST /api/content/{id}/submit-review
-13:15:06  system signed in
-13:15:06  Staff ProjectManager (Project Manager) read GET /api/content/approvals/queue
-13:15:07  Staff ProjectManager (Project Manager) wrote POST /api/content/{id}/approvals/{id}/decision
-13:15:08  Staff ProjectManager (Project Manager) read GET /api/content/approvals/all
-13:15:08  system signed in
-13:15:09  Staff AccountManager (Account Manager) wrote POST /api/content SIM-not-allowed  -> FAILED 403 FORBIDDEN {"error":"FORBIDDEN","message":"Your role does not allow this action.","permission":"content.create"}
+13:15:49  system signed in
+13:15:50  system loaded their workspace context
+13:15:50  Owner owner read GET /api/tenant/agencies/{id}/team-members
+13:15:51  Owner owner read GET /api/tenant/agencies/{id}/team-members
+13:15:52  Karim Nasser (Owner) listed the people in the workspace
+13:15:53  Karim Nasser (Owner) opened the client list
+13:15:53  system signed in
+13:15:54  Staff Designer (Designer) read GET /api/projects
+13:15:55  Staff Designer (Designer) wrote POST /api/timetracking/entries SIM episode time entry
+13:15:56  Staff Designer (Designer) wrote PUT /api/timetracking/entries/{id} SIM episode time entry, edited
+13:15:56  Staff Designer (Designer) read GET /api/timetracking/entries
+13:15:57  system signed in
+13:15:58  Staff ProjectManager (Project Manager) wrote POST /api/timetracking/entries/{id}/approve  -> FAILED 403 FORBIDDEN {"error":"FORBIDDEN","message":"Your role does not allow this action.","permission":"timetracking.manage"}
+13:15:58  Staff Designer (Designer) wrote DELETE /api/timetracking/entries/{id}
+13:15:59  Staff Designer (Designer) read GET /api/timetracking/entries
+13:15:59  Staff Designer (Designer) wrote POST /api/timetracking/timer/start
+13:16:00  Staff Designer (Designer) read GET /api/timetracking/timer/active
+13:16:01  Staff Designer (Designer) wrote POST /api/timetracking/timer/stop
 ```
