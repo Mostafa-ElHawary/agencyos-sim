@@ -1733,31 +1733,16 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
     deadline = time.time() + args.duration
     seeds = [(c, random.Random(random.random())) for c in companies]
     info["profiles"] = {c.name: (c.sc.get("profile") or "mixed_volume") for c in companies}
-    if MIX_MODE:
-        # a profile episode per company, as many as the budget allows, rotating the
-        # start each run so all ten agencies are covered over the day
-        ran = 0
-        n = len(seeds)
-        start = len(read_history(Path(args.state_dir))) % n if n else 0
-        order = [seeds[(start + i) % n] for i in range(n)]
-        allow = n if cover_all else max(2, min(n, REC.max_requests // 8))
-        for c, rng in order[:allow]:
-            if not REC.budget_left():
-                break
-            run_episode(c, rng, (args.min_interval, args.min_interval * 2))
-            ran += 1
-        info["mix_episodes"] = ran
-        info["agencies_touched"] = [c.name for c, _ in order[:ran]]
-    # module coverage: the four modules the hourly mix never touched. rotate
-    # (default) gives each company one module per run, all gives every module to
-    # every company the run drives; either way each episode is its own line.
+    n = len(seeds)
+    start = len(read_history(Path(args.state_dir))) % n if n else 0
+    order = [seeds[(start + i) % n] for i in range(n)]
+    allow = n if cover_all else max(2, min(n, REC.max_requests // 8))
+    # module coverage runs before the profile episodes: it is the deterministic
+    # part of the run, and a long profile episode must never starve it
     module_out: list = []
     if module_mode != "off":
-        if MIX_MODE and info.get("agencies_touched"):
-            targets = [c for c in companies if c.name in info["agencies_touched"]]
-        else:
-            targets = companies[:max(2, min(len(companies), 3))]
-        slot = len(read_history(Path(args.state_dir))) % len(MODULE_NAMES)
+        targets = [c for c, _ in order[:min(allow, 3)]]
+        slot = start % len(MODULE_NAMES)
         for i, c in enumerate(targets):
             if not REC.budget_left():
                 break
@@ -1772,6 +1757,17 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
                     module_out.append({"module": name, "company": c.name, "expectations": [],
                                        "skipped": [f"harness error: {type(e).__name__}: {e}"]})
     info["modules"] = module_out
+    if MIX_MODE:
+        # a profile episode per company, as many as the budget allows, rotating the
+        # start each run so all ten agencies are covered over the day
+        ran = 0
+        for c, rng in order[:allow]:
+            if not REC.budget_left():
+                break
+            run_episode(c, rng, (args.min_interval, args.min_interval * 2))
+            ran += 1
+        info["mix_episodes"] = ran
+        info["agencies_touched"] = [c.name for c, _ in order[:ran]]
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = []
         i = 0
