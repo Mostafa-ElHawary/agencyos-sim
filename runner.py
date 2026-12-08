@@ -1701,6 +1701,15 @@ def run_story_set(api: Api, companies: list[Company], slot: int, args) -> list:
         if not REC.budget_left():
             out.append({"against": c.name, "story": name, "skipped": "request cap reached"})
             continue
+        if not c.ready:
+            # A story acts as this company's own people, so it needs the agency id
+            # that connect() resolves. Run unconnected, every call went out without
+            # X-Agency-Id and the app answered 400 MISSING_AGENCY_CONTEXT, which read
+            # like a product failure when it was the harness. Only companies this
+            # run drove are connected.
+            out.append({"against": c.name, "story": name,
+                        "skipped": "company not driven by this run, so it has no agency context"})
+            continue
         try:
             if name == "permission":
                 out.append(story_permission_revocation(c, random.Random(random.random())))
