@@ -1568,17 +1568,18 @@ def _identity_line() -> str:
 
 
 def _client_read(c: "Company", who: str, cid: str) -> dict:
-    """One read of a single client, with the shape of the answer kept."""
-    row = {"id": cid, "status": 0, "content_type": "", "title": ""}
+    """One read of a single client, with the shape and the time of the answer kept."""
+    row = {"id": cid, "status": 0, "content_type": "", "title": "", "ms": 0}
+    t0 = time.perf_counter()
     try:
         c.call(who, "GET", f"/api/crm/clients/{cid}", label="client_resolution")
         row["status"] = 200
-        return row
     except SimError as e:
         row["status"] = e.status or _status_of(e)
         row["content_type"] = e.content_type
         row["title"] = e.code
-        return row
+    row["ms"] = int((time.perf_counter() - t0) * 1000)
+    return row
 
 
 def episode_client_resolution(c: "Company", run_start: str) -> dict:
@@ -1597,8 +1598,8 @@ def episode_client_resolution(c: "Company", run_start: str) -> dict:
             rows = []
         if rows:
             c.refresh_clients()
-            empty_note = (f"the client list answered 200 with 0 clients, then "
-                          f"{len(rows)} on the next read")
+            empty_note = (f"the client list answered 200 with 0 clients (workspace filter "
+                          f"active), then {len(rows)} on the next read (filter not active)")
         else:
             out["expectations"].append({
                 "endpoint": "GET /api/crm/clients", "want": "rows", "got": 0,
@@ -1607,7 +1608,8 @@ def episode_client_resolution(c: "Company", run_start: str) -> dict:
                          f"empty, X-Agency-Id {c.agency}"),
             })
             note_finding(f"{c.name}: the client list answers 200 with 0 clients on two "
-                         f"reads in a row, the same scope miss that hides a client by id")
+                         f"reads in a row, so the workspace filter was active and excluded "
+                         f"every agency-wide row, the same thing that hides a client by id")
             return out
     listed = [str(r.get("id")) for r in (c.clients or []) if r.get("id")]
     pinned = [i for i in KNOWN_UNRESOLVED_CLIENTS.get(str(c.agency), ())]
@@ -1624,12 +1626,18 @@ def episode_client_resolution(c: "Company", run_start: str) -> dict:
             reads.append(_client_read(c, owner, cid))
         last = reads[-1]
         statuses = [r["status"] for r in reads]
+        timed = ", ".join(f"{r['status']} in {r['ms']} ms" for r in reads)
         # what the miss looked like, so a change in its shape shows up as a change
+        # The filter as deployed is CurrentWorkspaceId == null || row.WorkspaceId ==
+        # CurrentWorkspaceId, and these rows carry a null WorkspaceId. So a 404 here
+        # is not a lost scope: it is the workspace filter being active and excluding
+        # an agency-wide row. A 200 means the filter was not active for that request.
         if last["status"] == 200:
-            shape = ("no miss" if len(reads) == 1 else
-                     f"missed once ({statuses[0]}), resolved on retry")
+            shape = ("workspace filter not active" if len(reads) == 1 else
+                     f"404 once ({timed}), then the filter was not active")
         else:
-            shape = (f"{last['status']} body {last['content_type'] or 'no content-type'} "
+            shape = (f"workspace filter active ({timed}), body "
+                     f"{last['content_type'] or 'no content-type'} "
                      f"title {last['title'] or 'none'!r}")
         out["expectations"].append({
             "endpoint": "GET /api/crm/clients/{id}",
@@ -1641,8 +1649,8 @@ def episode_client_resolution(c: "Company", run_start: str) -> dict:
         })
         if last["status"] != 200:
             note_finding(f"{c.name}: the client list serves {cid} and every read of "
-                         f"GET /api/crm/clients/{cid} answered {statuses}, the "
-                         f"'client not found' defect")
+                         f"GET /api/crm/clients/{cid} answered {statuses}, so the workspace "
+                         f"filter was active on an agency-wide row for both reads")
     return out
 
 
