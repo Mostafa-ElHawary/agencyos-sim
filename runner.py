@@ -1764,6 +1764,8 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
         for i, c in enumerate(targets):
             if not REC.budget_left():
                 break
+            if not c.ready:
+                c.connect()      # agency id and member ids, or every call is 400
             names = (MODULE_NAMES if module_mode == "all"
                      else (MODULE_NAMES[(slot + i) % len(MODULE_NAMES)],))
             for name in names:
