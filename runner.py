@@ -1636,6 +1636,9 @@ def episode_client_resolution(c: "Company", run_start: str) -> dict:
         return out
     ident = _identity_line()
     agree = disagree = unknown = 0
+    # an iteration only says something about determinism when the workspace filter
+    # was in play on at least one of the two calls: 0 clients or a 404 means it was
+    filt_agree = filt_disagree = 0
     for n, cid in enumerate(todo):
         count, list_ms = _list_count(c, owner)
         reads = [_client_read(c, owner, cid)]
@@ -1644,14 +1647,18 @@ def episode_client_resolution(c: "Company", run_start: str) -> dict:
         last = reads[-1]
         timed = ", ".join(f"{r['status']} in {r['ms']} ms" for r in reads)
         filtered = last["status"] != 200
+        in_play = filtered or count == 0
         if count < 0:
             unknown += 1
             verdict_word = "list read failed"
         elif (count > 0) == (not filtered):
             agree += 1
+            if in_play:
+                filt_agree += 1
             verdict_word = "agree"
         else:
             disagree += 1
+            filt_disagree += 1
             verdict_word = "DISAGREE"
         if filtered:
             shape = (f"workspace filter active ({timed}), body "
@@ -1675,10 +1682,14 @@ def episode_client_resolution(c: "Company", run_start: str) -> dict:
                          f"GET /api/crm/clients/{cid} answered {[r['status'] for r in reads]}, "
                          f"so the workspace filter was active on an agency-wide row")
     total = agree + disagree
+    in_play = filt_agree + filt_disagree
     out["summary"].append(
-        f"determinism: {agree} of {total} iterations agreed, {disagree} disagreed "
-        f"(list count and the by-id read on the same side)"
-        + (f", {unknown} with no list answer" if unknown else ""))
+        f"determinism: {total} iterations, {in_play} with the workspace filter in play "
+        f"({filt_agree} agreed, {filt_disagree} disagreed), {total - in_play} with nothing "
+        f"filtered"
+        + (f", {unknown} with no list answer" if unknown else "")
+        + ("" if in_play else
+           " - no filtered request in this run, so the agreement says nothing about determinism"))
     return out
 
 
@@ -3953,6 +3964,8 @@ def failure_note(endpoint: str, status, code, sample: str = "", known: bool = Tr
         return "known product defect (DateTime), before the 18:53 fix"
     if any((endpoint or "").startswith(k) for k in KNOWN_NOISE) and status == 409:
         return "expected: already a member"
+    if status == 403 and (code or "").upper() == "FORBIDDEN":
+        return "expected refusal: the signed-in role does not hold this permission"
     if (endpoint or "").startswith("POST /api/timetracking/entries") and status == 400 \
             and "cannot exceed 24" in (sample or ""):
         return "expected: 24h/day cap, repeated runs on one day"
