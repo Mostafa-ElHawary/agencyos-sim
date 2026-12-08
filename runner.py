@@ -1276,13 +1276,13 @@ def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> i
 # coverage.
 MODULE_NAMES = ("contracts", "ai", "admin", "platformsecurity", "campaign",
                 "collaboration", "operations", "resource",
-                "portal", "billing", "notifications", "hr", "hrself", "finance", "crm", "projects")
+                "portal", "billing", "notifications", "hr", "hrself", "finance", "crm", "projects", "taskmanagement")
 # requests one episode costs per company, measured, used to raise the budget
 # floor so module coverage never starves the mix it was added to
 MODULE_COST = {"contracts": 33, "ai": 16, "admin": 12, "platformsecurity": 14,
                "campaign": 12, "collaboration": 10, "operations": 32, "resource": 24,
                "portal": 10, "billing": 12, "notifications": 7, "hr": 11, "hrself": 18,
-               "finance": 12, "crm": 16, "projects": 20}
+               "finance": 12, "crm": 16, "projects": 20, "taskmanagement": 16}
 # the writes that must leave a notification behind, so the assertion does not
 # count a settings change or a portal comment as one that should have
 NOTIFY_LABELS = {"create_project", "create_task", "create_content", "create_invoice",
@@ -2838,6 +2838,86 @@ def episode_projects(c: "Company", run_start: str) -> dict:
     return out
 
 
+def episode_taskmanagement(c: "Company", run_start: str) -> dict:
+    """TaskManagement: a task through its own status machine, and who cannot see it.
+
+    A Designer creates a task on a project they can see, moves it to InProgress, adds a
+    checklist item and completes it, and comments on it. A Client holds no task key at all, so
+    the task list is refused for them. The task carries the SIM tag, which is what reset
+    matches to archive it.
+    """
+    out = {"module": "taskmanagement", "company": c.name, "expectations": [], "skipped": [],
+           "roles": [], "notes": []}
+    owner = c.personas[0]["email"]
+    doer = (_persona_by_role(c, "Project Manager") or _persona_by_role(c, "Operations Manager")
+            or _persona_by_role(c, "Designer"))
+    client = _persona_by_role(c, "Client")
+    if not doer:
+        out["skipped"].append("no team member persona to create a task as")
+        return out
+    _note_roles(c, out, [doer, owner] + ([client] if client else []))
+    projects = _try(c, doer, "GET", "/api/projects", out, label="tasks_projects")
+    prows = (projects or {}).get("projects") or [] if isinstance(projects, dict) else []
+    project = next((p for p in prows if isinstance(p, dict) and p.get("id")), None)
+    if not project:
+        out["skipped"].append("no project to put a task on")
+        return out
+    today = datetime.now(UTC).date()
+    task = _try(c, doer, "POST", "/api/tasks", out, write=True, label="tasks_create",
+                payload={"title": f"{MARK}task-{random.randint(1000, 9999)}",
+                         "projectId": project.get("id"), "milestoneId": None,
+                         "assigneeUserId": str(c.user_id(doer)), "priority": "High",
+                         "dueDate": f"{today + timedelta(days=5)}T00:00:00Z",
+                         "estimatedHours": 4, "description": f"{TAG} episode task",
+                         "acceptanceCriteria": None, "tags": TAG, "department": None})
+    tid = (task or {}).get("id") if isinstance(task, dict) else None
+    if not tid:
+        out["skipped"].append("the task could not be created, so its status machine was not driven")
+        return out
+    moved = _try(c, doer, "POST", f"/api/tasks/{tid}/status", out, write=True,
+                 want=(200, 204), label="tasks_status", payload={"status": "InProgress"})
+    if isinstance(moved, dict):
+        _check(c, out, doer, "moving the task changes the status it reports", "InProgress",
+               moved.get("status"))
+    else:
+        read = _try(c, doer, "GET", f"/api/tasks/{tid}", out, label="tasks_readback")
+        if isinstance(read, dict):
+            _check(c, out, doer, "moving the task changes the status it reports", "InProgress",
+                   read.get("status"))
+    item = _try(c, doer, "POST", f"/api/tasks/{tid}/checklist", out, write=True,
+                want=(200, 201), label="tasks_checklist_add",
+                payload={"title": f"{MARK}checklist item", "sortOrder": 0, "ownerUserId": None})
+    iid = (item or {}).get("id") if isinstance(item, dict) else None
+    if iid:
+        done = _try(c, doer, "POST", f"/api/tasks/{tid}/checklist/{iid}/complete", out, write=True,
+                    want=(200, 204), label="tasks_checklist_complete")
+        if isinstance(done, dict) and done.get("isCompleted") is not None:
+            _check(c, out, doer, "completing the checklist item marks it done", True,
+                   bool(done.get("isCompleted")))
+    else:
+        out["skipped"].append("no checklist item came back, so completing it was not driven")
+    _try(c, doer, "POST", f"/api/tasks/{tid}/comments", out, write=True, want=(200, 201),
+         label="tasks_comment", payload={"content": f"{TAG} episode task comment",
+                                          "isInternal": True})
+    designer = _persona_by_role(c, "Designer")
+    if designer and designer != doer:
+        try:
+            c.call(designer, "POST", "/api/tasks",
+                   {"title": f"{MARK}designer-task", "projectId": project.get("id"),
+                    "assigneeUserId": str(c.user_id(designer)), "priority": "Medium",
+                    "tags": TAG}, write=True, label="tasks_create_as_designer")
+        except SimError as e:
+            if _status_of(e) == 403:
+                out["notes"].append("observed: a Designer holds tasks.create yet POST /api/tasks "
+                                    "answered 403 on this project; recorded, not asserted, because "
+                                    "the cause (project membership or another guard) is unknown")
+    if client:
+        _try(c, client, "GET", "/api/tasks", out, want=403, label="tasks_refused_for_client",
+             note="a client holds no task key; their surface is the client portal")
+    out["notes"].append("the task carries the SIM tag, so reset archives it with its checklist")
+    return out
+
+
 MODULE_EPISODES = {"portal": episode_portal, "billing": episode_billing,
                    "notifications": episode_notifications, "hr": episode_hr,
                    "contracts": episode_contracts,
@@ -2846,7 +2926,8 @@ MODULE_EPISODES = {"portal": episode_portal, "billing": episode_billing,
                    "campaign": episode_campaign, "hrself": episode_hrself,
                    "collaboration": episode_collaboration, "operations": episode_operations,
                    "resource": episode_resource, "finance": episode_finance,
-                   "crm": episode_crm, "projects": episode_projects}
+                   "crm": episode_crm, "projects": episode_projects,
+                   "taskmanagement": episode_taskmanagement}
 
 
 # ---------------------------------------------------------------------------
