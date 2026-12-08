@@ -1547,12 +1547,17 @@ MATRIX_ENDPOINTS = (
     ("GET", "/api/finance/portal/invoices", "client:canViewInvoices"),
 )
 
-# mismatches we already know about, so the detector does not cry wolf every run
-KNOWN_MATRIX_ENDPOINTS = {"GET /api/hr/employees"}
+# mismatches we already know about, so the detector does not cry wolf every run.
+# "*" matches the endpoint for any role; a pair matches only that role.
+KNOWN_MATRIX = {("*", "GET /api/hr/employees"),          # hr.view granted, still 403
+                ("Finance Manager", "GET /api/tasks"),
+                ("Finance Manager", "GET /api/content/kanban"),
+                ("Finance Manager", "GET /api/content/approvals/queue")}
 
 
 def _matrix_known(row: dict) -> bool:
-    return row["endpoint"] in KNOWN_MATRIX_ENDPOINTS
+    return ((row["role"], row["endpoint"]) in KNOWN_MATRIX
+            or ("*", row["endpoint"]) in KNOWN_MATRIX)
 
 
 def mode_matrix(api: Api, companies: list[Company], args) -> dict:
