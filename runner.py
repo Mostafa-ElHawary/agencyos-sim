@@ -1276,13 +1276,13 @@ def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> i
 # coverage.
 MODULE_NAMES = ("contracts", "ai", "admin", "platformsecurity", "campaign",
                 "collaboration", "operations", "resource",
-                "portal", "billing", "notifications", "hr", "hrself", "finance", "crm", "projects", "taskmanagement")
+                "portal", "billing", "notifications", "hr", "hrself", "finance", "crm", "projects", "taskmanagement", "content")
 # requests one episode costs per company, measured, used to raise the budget
 # floor so module coverage never starves the mix it was added to
 MODULE_COST = {"contracts": 33, "ai": 16, "admin": 12, "platformsecurity": 14,
                "campaign": 12, "collaboration": 10, "operations": 32, "resource": 24,
                "portal": 10, "billing": 12, "notifications": 7, "hr": 11, "hrself": 18,
-               "finance": 12, "crm": 16, "projects": 20, "taskmanagement": 16}
+               "finance": 12, "crm": 16, "projects": 20, "taskmanagement": 16, "content": 16}
 # the writes that must leave a notification behind, so the assertion does not
 # count a settings change or a portal comment as one that should have
 NOTIFY_LABELS = {"create_project", "create_task", "create_content", "create_invoice",
@@ -2918,6 +2918,85 @@ def episode_taskmanagement(c: "Company", run_start: str) -> dict:
     return out
 
 
+def episode_content(c: "Company", run_start: str) -> dict:
+    """Content: an item through its review, and the split between making and approving.
+
+    A Designer (content.create) creates the item and submits it for review; a Project Manager
+    (content.approve) sees the request in the approval queue and approves it, and the approval
+    reads back Approved. An Account Manager holds content.view only, so creating an item is
+    refused. The item is titled with the SIM marker, which is what reset matches to delete it.
+    """
+    out = {"module": "content", "company": c.name, "expectations": [], "skipped": [],
+           "roles": [], "notes": []}
+    owner = c.personas[0]["email"]
+    author = _persona_by_role(c, "Designer") or _persona_by_role(c, "Copywriter")
+    approver = _persona_by_role(c, "Project Manager") or _persona_by_role(c, "Operations Manager")
+    viewer = _persona_by_role(c, "Account Manager")
+    if not author:
+        out["skipped"].append("no content author persona in this company")
+        return out
+    _note_roles(c, out, [author, approver, owner] if approver else [author, owner])
+    clients = _try(c, owner, "GET", "/api/crm/clients", out, label="content_clients")
+    rows = (clients if isinstance(clients, list)
+            else (clients or {}).get("clients") or (clients or {}).get("items") or [])
+    client = next((r for r in rows if isinstance(r, dict) and r.get("id")), None)
+    # content must belong to a project of a client: the create is refused without one
+    projects = _try(c, author, "GET", "/api/projects", out, label="content_projects")
+    prows = (projects or {}).get("projects") or [] if isinstance(projects, dict) else []
+    project = next((p for p in prows if isinstance(p, dict) and p.get("id")
+                    and p.get("clientAccountId")), None)
+    if not project:
+        out["skipped"].append("no project with a client to hang content on; the create requires one")
+        return out
+    today = datetime.now(UTC).date()
+    item = _try(c, author, "POST", "/api/content", out, write=True, label="content_create",
+                payload={"title": f"{MARK}content-{random.randint(1000, 9999)}",
+                         "description": f"{TAG} episode content item", "type": "Post",
+                         "platform": "Instagram", "campaignId": None,
+                         "clientId": project.get("clientAccountId"),
+                         "dueDate": f"{today + timedelta(days=5)}T00:00:00Z",
+                         "projectId": project.get("id")})
+    iid = (item or {}).get("id") if isinstance(item, dict) else None
+    if not iid:
+        out["skipped"].append("the content item could not be created, so its review was not driven")
+        return out
+    _try(c, author, "POST", f"/api/content/{iid}/submit-review", out, write=True,
+         want=(200, 204), label="content_submit_review",
+         payload={"step": "InternalReview", "comment": f"{TAG} episode review request"})
+    if approver:
+        queue = _try(c, approver, "GET", "/api/content/approvals/queue", out,
+                     label="content_approval_queue")
+        qrows = (queue if isinstance(queue, list)
+                 else (queue or {}).get("items") or (queue or {}).get("approvals") or [])
+        mine = next((q for q in qrows if isinstance(q, dict)
+                     and str(q.get("contentItemId")) == str(iid)), None)
+        _check(c, out, approver, "the submitted item is in the approver's queue", True, bool(mine))
+        if mine:
+            decided = _try(c, approver, "POST",
+                           f"/api/content/{iid}/approvals/{mine.get('id')}/decision", out,
+                           write=True, want=(200, 204), label="content_approval_decision",
+                           payload={"decision": "Approved", "comment": f"{TAG} approved"})
+            after = _try(c, approver, "GET", "/api/content/approvals/all", out,
+                         label="content_approvals_all")
+            arows = (after if isinstance(after, list)
+                     else (after or {}).get("items") or (after or {}).get("approvals") or [])
+            decided_row = next((a for a in arows if isinstance(a, dict)
+                                and str(a.get("id")) == str(mine.get("id"))), None)
+            if decided_row:
+                _check(c, out, approver, "the approval reads back Approved", "Approved",
+                       decided_row.get("status"))
+    else:
+        out["skipped"].append("no approver persona to decide the review")
+    if viewer:
+        _try(c, viewer, "POST", "/api/content", out, write=True, want=403,
+             label="content_create_refused",
+             payload={"title": f"{MARK}not-allowed", "type": "Post", "platform": "Instagram"})
+    out["notes"].append("the content.design.* actions live in the AI action layer, not this REST "
+                        "surface; the AI episode drives that path, and this episode drives the "
+                        "content item itself")
+    return out
+
+
 MODULE_EPISODES = {"portal": episode_portal, "billing": episode_billing,
                    "notifications": episode_notifications, "hr": episode_hr,
                    "contracts": episode_contracts,
@@ -2927,7 +3006,8 @@ MODULE_EPISODES = {"portal": episode_portal, "billing": episode_billing,
                    "collaboration": episode_collaboration, "operations": episode_operations,
                    "resource": episode_resource, "finance": episode_finance,
                    "crm": episode_crm, "projects": episode_projects,
-                   "taskmanagement": episode_taskmanagement}
+                   "taskmanagement": episode_taskmanagement,
+                   "content": episode_content}
 
 
 # ---------------------------------------------------------------------------
