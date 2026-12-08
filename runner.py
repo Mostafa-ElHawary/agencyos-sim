@@ -1790,6 +1790,12 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
             if "notifications" in names:
                 late_modules.append(c)
     info["modules"] = module_out
+    # hold back the budget the late module episodes need: the burst would
+    # otherwise spend every last request before they run
+    reserve = MODULE_COST["notifications"] * len(late_modules)
+    saved_max = REC.max_requests
+    if reserve:
+        REC.max_requests = max(0, saved_max - reserve)
     if MIX_MODE:
         # a profile episode per company, as many as the budget allows, rotating the
         # start each run so all ten agencies are covered over the day
@@ -1814,6 +1820,7 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
                 f.result()
             except Exception:  # noqa: BLE001
                 pass
+    REC.max_requests = saved_max
     for c in late_modules:
         if not REC.budget_left():
             break
