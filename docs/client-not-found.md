@@ -50,3 +50,28 @@ Same shape on the portal: one CLIENT-role token, `/api/crm/client-portal/me` 200
 Reproducer: `scripts/probe-client-resolution.py` (needs `SIM_PASSWORD`; owner and client logins; `--known` takes the pinned ids). Run it against main and against a branch build and compare the codes.
 
 Soak assertion: `episode_client_resolution` runs every run on the company that run drives. It reads the two pinned ids plus eight of the agency's listed Active ids, retries any miss once, and records a MISMATCH only on two misses in a row, because a real regression fails every read while this defect fails about one in ten. Each line carries the `X-Agency-Id` sent and the shape of a miss (content type, title), so a change in the failure's shape shows up instead of passing silently.
+
+## 2026-12-08, later: what a 404 and an empty list actually mean
+
+The filter as deployed is `CurrentWorkspaceId == null || row.WorkspaceId == CurrentWorkspaceId`, and every one of the 64 Dune & Dot clients carries a null `WorkspaceId`. So the two answers mean the opposite of what this doc first said:
+
+- 64 clients listed, detail read 200: the workspace filter was **not** active, and the query passed every agency-wide row.
+- 0 clients listed, detail read 404: the workspace filter **was** active, and it excluded every row whose `WorkspaceId` is null.
+
+That is the defect: an active workspace hides agency-wide rows. It is not a lost scope.
+
+The two query paths also disagree inside the same second, which matters for where to look:
+
+| iteration | list | 0582a85f | fd9730a4 |
+|---|---|---|---|
+| 3 | 64 | 404 | 404 |
+| 14 | 64 | 404 | 200 |
+| 24 | 64 | 200 | 404 |
+| 5, 10, 16 | 0 | 200 | 200 |
+| 11 | 0 | 404 | 200 |
+
+So there is not one workspace state per window: each request resolves it, and the list and the by-id read can disagree within a second. If the two endpoints resolve the current workspace through different code, that is where the difference will show.
+
+Timing: in a 25-iteration run with the elapsed time recorded per call, no call took longer than 1.1 seconds and 7 iterations still flipped. So a stall is not required. In the earlier run the 19.3 second stall landed on a bad iteration (the list answered 0 on that iteration), which fits a query timing out and the scope resolving to null as a consequence, but it does not explain the flips that happen at normal latency.
+
+Worker and build identity, a complete negative result: no `Set-Cookie` on any response (no affinity cookie of any name), no `Server` header, `X-Powered-By: ASP.NET` only, no version or build route (`/api/version`, `/api/health`, `/api/build`, `/api/system/info`, `/api/identity/version` all 404, and `/health` and `/version` serve the SPA), the SPA index identical across twelve fetches down to ETag `1dd8710e90a38d4` and Last-Modified `Tue, 08 Dec 2026 12:37:39 GMT`, and one peer address (46.4.165.209) for all fifty raw connections, including the three that 404'd. Nothing on the wire separates a failing request from a succeeding one, so two builds behind one address cannot be confirmed or ruled out from the client side.
