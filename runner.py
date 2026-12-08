@@ -1276,13 +1276,13 @@ def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> i
 # coverage.
 MODULE_NAMES = ("contracts", "ai", "admin", "platformsecurity", "campaign",
                 "collaboration", "operations", "resource",
-                "portal", "billing", "notifications", "hr", "hrself", "finance")
+                "portal", "billing", "notifications", "hr", "hrself", "finance", "crm")
 # requests one episode costs per company, measured, used to raise the budget
 # floor so module coverage never starves the mix it was added to
 MODULE_COST = {"contracts": 33, "ai": 16, "admin": 12, "platformsecurity": 14,
                "campaign": 12, "collaboration": 10, "operations": 32, "resource": 24,
                "portal": 10, "billing": 12, "notifications": 7, "hr": 11, "hrself": 18,
-               "finance": 12}
+               "finance": 12, "crm": 16}
 # the writes that must leave a notification behind, so the assertion does not
 # count a settings change or a portal comment as one that should have
 NOTIFY_LABELS = {"create_project", "create_task", "create_content", "create_invoice",
@@ -2673,6 +2673,84 @@ def episode_finance(c: "Company", run_start: str) -> dict:
     return out
 
 
+def episode_crm(c: "Company", run_start: str) -> dict:
+    """CRM on the agency side: the client book and the lead pipeline.
+
+    The Account Manager is the role that owns both (clients.create and leads.create), so they
+    create a client, edit it, archive it and restore it, and work a lead from New to Qualified
+    before deleting it. A Designer holds no CRM key and is refused the client list. The client
+    and lead this episode creates are both named with the SIM marker, so reset archives the
+    client and deletes the lead.
+    """
+    out = {"module": "crm", "company": c.name, "expectations": [], "skipped": [],
+           "roles": [], "notes": []}
+    owner = c.personas[0]["email"]
+    am = (_persona_by_role(c, "Account Manager") or _persona_by_role(c, "Operations Manager"))
+    outsider = _persona_by_role(c, "Designer") or _persona_by_role(c, "Copywriter")
+    if not am:
+        out["skipped"].append("this company has no Account Manager to own the client book")
+        return out
+    _note_roles(c, out, [am, owner, outsider] if outsider else [am, owner])
+
+    name = f"{MARK}client-{random.randint(1000, 9999)}"
+    created = _try(c, am, "POST", "/api/crm/clients", out, write=True, label="crm_client_create",
+                   payload={"companyName": name, "industry": "Marketing",
+                            "email": f"sim{random.randint(100,999)}@example.invalid",
+                            "country": "Egypt", "city": "Cairo"})
+    cid = (created or {}).get("id") if isinstance(created, dict) else None
+    if not cid:
+        out["skipped"].append("the client could not be created, so the client book was not driven")
+    else:
+        listed = _try(c, am, "GET", "/api/crm/clients", out, label="crm_clients")
+        rows = (listed if isinstance(listed, list)
+                else (listed or {}).get("clients") or (listed or {}).get("items") or [])
+        _check(c, out, am, "the new client is in the agency's client book", True,
+               any(isinstance(r, dict) and str(r.get("id")) == str(cid) for r in rows))
+        _try(c, am, "PUT", f"/api/crm/clients/{cid}", out, write=True, want=(200, 204),
+             label="crm_client_update",
+             payload={"industry": "Advertising", "email": None, "phone": None, "website": None,
+                      "address": None, "taxId": None, "tags": TAG, "country": "Egypt",
+                      "city": "Cairo"})
+        _try(c, am, "POST", f"/api/crm/clients/{cid}/archive", out, write=True,
+             want=(200, 204), label="crm_client_archive")
+        gone = _try(c, am, "GET", "/api/crm/clients", out, label="crm_clients_after_archive")
+        grows = (gone if isinstance(gone, list)
+                 else (gone or {}).get("clients") or (gone or {}).get("items") or [])
+        _check(c, out, am, "an archived client leaves the active client book", True,
+               not any(isinstance(r, dict) and str(r.get("id")) == str(cid)
+                       and str(r.get("status") or "").lower() not in ("inactive", "archived")
+                       for r in grows))
+        _try(c, am, "POST", f"/api/crm/clients/{cid}/restore", out, write=True,
+             want=(200, 204), label="crm_client_restore")
+
+    lead = _try(c, am, "POST", "/api/crm/leads", out, write=True, label="crm_lead_create",
+                payload={"companyName": f"{MARK}lead-{random.randint(1000, 9999)}",
+                         "contactName": "SIM Contact", "contactEmail": "sim@example.invalid",
+                         "contactPhone": None, "industry": "Retail", "website": None,
+                         "country": "Egypt", "city": "Cairo", "source": "Referral",
+                         "priority": "Medium", "estimatedValue": 1000,
+                         "notes": f"{TAG} episode lead", "assignedToUserId": None,
+                         "billingType": "OneTime"})
+    lid = (lead or {}).get("id") if isinstance(lead, dict) else None
+    if lid:
+        _check(c, out, am, "a new lead starts in the New stage", "New", lead.get("stage"))
+        moved = _try(c, am, "POST", f"/api/crm/leads/{lid}/stage", out, write=True,
+                     want=(200, 204), label="crm_lead_stage", payload={"stage": "Qualified"})
+        if isinstance(moved, dict):
+            _check(c, out, am, "moving a lead changes the stage it reports", "Qualified",
+                   moved.get("stage"))
+        _try(c, am, "DELETE", f"/api/crm/leads/{lid}", out, write=True, want=(200, 204),
+             label="crm_lead_delete")
+    else:
+        out["skipped"].append("the lead could not be created, so the pipeline was not driven")
+    if outsider:
+        _try(c, outsider, "GET", "/api/crm/clients", out, want=403, label="crm_clients_refused",
+             note="the client book needs a clients key, which a designer does not hold")
+    out["notes"].append("the client this episode creates carries the SIM marker, so reset "
+                        "archives it; the lead is deleted by the episode itself")
+    return out
+
+
 MODULE_EPISODES = {"portal": episode_portal, "billing": episode_billing,
                    "notifications": episode_notifications, "hr": episode_hr,
                    "contracts": episode_contracts,
@@ -2680,7 +2758,8 @@ MODULE_EPISODES = {"portal": episode_portal, "billing": episode_billing,
                    "admin": episode_admin, "platformsecurity": episode_platformsecurity,
                    "campaign": episode_campaign, "hrself": episode_hrself,
                    "collaboration": episode_collaboration, "operations": episode_operations,
-                   "resource": episode_resource, "finance": episode_finance}
+                   "resource": episode_resource, "finance": episode_finance,
+                   "crm": episode_crm}
 
 
 # ---------------------------------------------------------------------------
