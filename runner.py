@@ -499,13 +499,25 @@ class Company:
         self.clients = active or rows
 
     def client_status(self, email: str, client_id: str | None) -> str:
-        """Read one client back and report the status the app gives it now."""
+        """Read one client back and say what the app gives it now.
+
+        A 404 on the read itself is separated from a status: the app answered 404 for an
+        id the agency's own list still carries (readback-404-listed, the defect) or for one
+        the list no longer carries (readback-404-unlisted, a client that is really gone).
+        """
         if not client_id:
             return "unknown"
         try:
             out = self.call(email, "GET", f"/api/crm/clients/{client_id}", label="client_readback")
-        except SimError:
-            return "not found"
+        except SimError as e:
+            if " 404 " in f" {e} ":
+                try:
+                    self.refresh_clients()
+                except SimError:
+                    pass
+                listed = any(str(r.get("id")) == str(client_id) for r in self.clients_all)
+                return "readback-404-listed" if listed else "readback-404-unlisted"
+            return "unreadable"
         row = out.get("client") if isinstance(out, dict) else None
         return str((row or {}).get("status") or "unknown")
 
@@ -3424,8 +3436,14 @@ def run_report_markdown(info: dict, counts: dict | None = None,
                          f"read-back {row['readback']} | {verdict}")
         for x in CLIENT_404:
             state = str(x.get("readback") or "").lower()
-            kind = ("PRODUCT DEFECT: the client reads back Active" if state == "active"
-                    else f"stale id: the client reads back {x.get('readback')}")
+            if state in ("inactive", "archived", "readback-404-unlisted"):
+                kind = f"stale id: the client reads back {x.get('readback')}"
+            elif state == "readback-404-listed":
+                kind = "PRODUCT DEFECT: the client is in the agency's list but cannot be read by id"
+            elif state == "active":
+                kind = "PRODUCT DEFECT: the client reads back Active"
+            else:
+                kind = f"unexplained: read-back {x.get('readback')}"
             lines.append(f"- refused as missing | {x['label']} | {x['company']} | "
                          f"client {x['client_id']} | {kind}")
     if info.get("fatal"):
@@ -3538,18 +3556,31 @@ def run_alert(state_dir: Path, info: dict) -> dict | None:
         return {"level": "error",
                 "reason": "host availability failures: "
                           + ", ".join(f"{k} x{v}" for k, v in codes.items())}
-    if CLIENT_404:
-        real_hits = [x for x in CLIENT_404
-                     if str(x.get("readback") or "").lower() == "active"]
-    else:
+    # a create refused as missing is the defect unless the read-back explains it:
+    # an Inactive or Archived status, or an id the agency's list no longer carries
+    explained = ("inactive", "archived", "readback-404-unlisted")
+    real_hits = [x for x in CLIENT_404
+                 if str(x.get("readback") or "").lower() not in explained]
+    # and a client that the list still carries but that cannot be read by id is the
+    # same defect on the read path, whatever the create did
+    real_hits += [c for c in CLIENT_CHECKS
+                  if str(c.get("readback") or "") == "readback-404-listed"]
+    if not CLIENT_404 and not CLIENT_CHECKS:
         # no read-back in this run (an older stream): judge from the events themselves
         real_hits = [e for e in events
                      if "client not found in this agency"
                      in f"{e.get('error_code') or ''} {e.get('response') or ''}".lower()]
     if real_hits:
+        detail = []
+        if any(str(x.get("readback") or "").lower() == "readback-404-listed" for x in real_hits):
+            detail.append("the agency's list carries the client but it cannot be read by id")
+        if any(str(x.get("readback") or "").lower() == "active" for x in real_hits):
+            detail.append("the client reads back Active yet a create naming it was refused as missing")
+        if not detail:
+            detail.append("no read-back available for the client")
         return {"level": "error",
-                "reason": f"client reported missing on {len(real_hits)} request(s) while it reads "
-                          f"back Active in that agency (404 'Client not found in this agency.')"}
+                "reason": f"client reported missing on {len(real_hits)} request(s): "
+                          + "; ".join(detail)}
     passed_before: set = set()
     failed_before: set = set()
     for h in read_history(state_dir):
