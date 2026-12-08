@@ -4097,11 +4097,18 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
         # isolation: the new tenant must not reach the seeded agency's data
         for probe_agency, label in ((c.agency, f"{c.name} (seeded agency)"),):
             try:
-                api.request("GET", "/api/crm/clients", token=tok, agency=probe_agency,
-                            label="isolation_probe", actor=email, role="New owner",
-                            obj=label, soft=True)
-                out["steps"].append({"step": "isolation", "agency": label, "result": "REACHABLE (leak)"})
-                note_finding(f"tenant isolation: a brand-new agency's owner read {label}'s clients")
+                resp = api.request("GET", "/api/crm/clients", token=tok, agency=probe_agency,
+                                   label="isolation_probe", actor=email, role="New owner",
+                                   obj=label, soft=True)
+                if isinstance(resp, dict) and resp.get("error"):
+                    out["steps"].append({"step": "isolation", "agency": label,
+                                         "result": f"refused: {resp.get('error')}"[:160]})
+                else:
+                    rows = (resp or {}).get("clients") if isinstance(resp, dict) else None
+                    out["steps"].append({"step": "isolation", "agency": label,
+                                         "result": "REACHABLE (leak)",
+                                         "clients": len(rows or [])})
+                    note_finding(f"tenant isolation: a brand-new agency's owner read {label}'s clients")
             except SimError as e:
                 out["steps"].append({"step": "isolation", "agency": label, "result": f"refused: {e}"[:160]})
     return out
