@@ -1797,7 +1797,9 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
     info["modules"] = module_out
     # hold back the budget the late module episodes need: the burst would
     # otherwise spend every last request before they run
-    reserve = MODULE_COST["notifications"] * len(late_modules)
+    # a profile episode can overshoot the cap by a whole episode's worth of
+    # calls, so reserve the notification episodes plus that headroom
+    reserve = (MODULE_COST["notifications"] + 8) * len(late_modules)
     saved_max = REC.max_requests
     if reserve:
         REC.max_requests = max(0, saved_max - reserve)
