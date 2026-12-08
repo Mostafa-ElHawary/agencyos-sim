@@ -1278,6 +1278,11 @@ MODULE_NAMES = ("portal", "billing", "notifications", "hr")
 # requests one episode costs per company, measured, used to raise the budget
 # floor so module coverage never starves the mix it was added to
 MODULE_COST = {"portal": 10, "billing": 11, "notifications": 4, "hr": 9}
+# the writes that must leave a notification behind, so the assertion does not
+# count a settings change or a portal comment as one that should have
+NOTIFY_LABELS = {"create_project", "create_task", "create_content", "create_invoice",
+                 "create_lead", "add_member", "submit_content", "approve_content",
+                 "create_expense"}
 
 
 def _status_of(err: "SimError") -> int:
@@ -1427,10 +1432,13 @@ def episode_notifications(c: "Company", run_start: str) -> dict:
     start = _ts(run_start)
     wrote = [e for e in list(REC.events)
              if e.get("company") == c.name and e.get("write") and _ts(e.get("ts"))
-             and e.get("label") != "notif_mark_read"]
+             and e.get("label") in NOTIFY_LABELS]
     wrote = [e for e in wrote if start and _ts(e.get("ts")) >= start]
     fresh = [n for n in items
              if start and _ts(n.get("createdAtUtc")) and _ts(n.get("createdAtUtc")) >= start]
+    if not wrote:
+        out["skipped"].append("no write that should notify happened in this run yet, so the "
+                              "notification assertion did not run")
     if wrote:
         out["expectations"].append({
             "endpoint": "GET /api/notifications",
@@ -1758,6 +1766,7 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
     # module coverage runs before the profile episodes: it is the deterministic
     # part of the run, and a long profile episode must never starve it
     module_out: list = []
+    late_modules: list = []
     if module_mode != "off":
         targets = [c for c, _ in order[:min(allow, 3)]]
         slot = start % len(MODULE_NAMES)
@@ -1769,6 +1778,8 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
             names = (MODULE_NAMES if module_mode == "all"
                      else (MODULE_NAMES[(slot + i) % len(MODULE_NAMES)],))
             for name in names:
+                if name == "notifications":
+                    continue          # it asserts on the mix's writes, so it runs last
                 if not REC.budget_left():
                     break
                 try:
@@ -1776,6 +1787,8 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
                 except Exception as e:  # noqa: BLE001
                     module_out.append({"module": name, "company": c.name, "expectations": [],
                                        "skipped": [f"harness error: {type(e).__name__}: {e}"]})
+            if "notifications" in names:
+                late_modules.append(c)
     info["modules"] = module_out
     if MIX_MODE:
         # a profile episode per company, as many as the budget allows, rotating the
@@ -1801,6 +1814,16 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
                 f.result()
             except Exception:  # noqa: BLE001
                 pass
+    for c in late_modules:
+        if not REC.budget_left():
+            break
+        try:
+            module_out.append(MODULE_EPISODES["notifications"](c, run_start))
+        except Exception as e:  # noqa: BLE001
+            module_out.append({"module": "notifications", "company": c.name,
+                               "expectations": [], "skipped": [
+                                   f"harness error: {type(e).__name__}: {e}"]})
+    info["modules"] = module_out
     info["episodes"] = i
     if not getattr(args, "no_stories", False):
         info["story"] = run_story_set(api, companies, moment.hour, args)
