@@ -1,0 +1,70 @@
+name: matrix
+
+# The permission matrix, twice a day: 12 roles x 30 endpoints against one
+# agency, each pair expected to answer 200 or 403 according to the permissions
+# the app itself reports for that user. It runs on its own schedule and its own
+# concurrency group so it can never slow the hourly soak down.
+#
+# Every mismatch is one line in the report: role, endpoint, expected, actual.
+# The job exits non-zero when a mismatch is new, so a red run is the signal.
+
+on:
+  schedule:
+    - cron: "20 4,16 * * *"     # 06:20 and 18:20 Cairo
+  workflow_dispatch:
+
+concurrency:
+  group: sim-matrix
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  SIM_BASE_URL: ${{ secrets.SIM_BASE_URL || 'https://agencyos-test.runasp.net' }}
+  SIM_PASSWORD: ${{ secrets.SIM_PASSWORD }}
+  SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+  NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+  NOTION_PAGE_ID: ${{ secrets.NOTION_PAGE_ID }}
+
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore simulation state
+        uses: actions/cache@v4
+        with:
+          path: state
+          key: sim-matrix-state-${{ github.run_id }}
+          restore-keys: |
+            sim-state-
+            sim-matrix-state-
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Permission matrix
+        run: |
+          set -euo pipefail
+          python runner.py --mode matrix --all-scenarios --state-dir state --out matrix.json
+          cat matrix-report.md >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Save report files
+        if: always()
+        run: |
+          python scripts/publish_report.py \
+            --out-dir "reports/$(date -u +%F)/matrix-${{ github.run_id }}" \
+            --state-dir state \
+            --mode matrix \
+            --file matrix.json --file matrix-report.md
+
+      - name: Upload matrix report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sim-matrix-${{ github.run_id }}
+          path: reports/

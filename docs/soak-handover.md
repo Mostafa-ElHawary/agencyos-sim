@@ -108,3 +108,26 @@ unzip -q a.zip -d out     # out/<UTC date>/<run id>/{run.json,run-report.md,narr
 ## The same document on Notion
 
 This page is also published in Notion, under the simulation reports page: https://app.notion.com/p/Soak-handover-42f4ae4206f881028e08c6b2b1516ed2
+
+## The four modules added on 2026-12-08
+
+The hourly mix never touched client portal, billing, notifications or HR. Each is now its own episode, run per company, and each call carries an expectation the report prints:
+
+| module | what it calls | persona |
+|---|---|---|
+| portal | portal me, requests, one request, a comment, approvals, tasks, portal invoices, the access list | the company's Client |
+| billing | subscription state, overview, usage, seats, plans, modules, then the settings read, update, restore and verify | Owner |
+| notifications | the list, the unread count, mark one read, and the assertion that this run's writes produced a notification | Owner |
+| hr | employees, settings, leaves, attendance, then hr.view granted to a persona and the same read again | Owner, then the persona |
+
+`SIM_MODULES` (repo variable, or `--modules`) picks the cost: `rotate` (default) gives each company one module per run, `all` gives every module to every company the run drives, `off` stops it. Measured on Nile & Co.: portal 8 requests, billing 11, notifications 3, hr 8, so `all` for three companies is about +90 requests and `rotate` about +30.
+
+Not covered, by policy, and printed as such in every report: anything that would charge, change the plan, change auto-renew or redeem a coupon. There is no payment-method read endpoint to call.
+
+The known HR defect (`hr.view` granted, `/api/hr/employees` still 403) did not reproduce on 2026-12-08 00:16Z: a Project Manager granted hr.view got 200 on the same call. The episode keeps the check, so the day it comes back it shows up as a mismatch.
+
+## Permission matrix (`.github/workflows/matrix.yml`)
+
+Twice a day, 06:20 and 18:20 Cairo, on its own concurrency group: one agency (rotating), every role in it, 30 endpoints, one line per role-endpoint pair. The expected answer comes from the permissions the app itself reports for that user through `/api/identity/context`: a role holding the endpoint's permission must get 200, a role without it must get 403, `any` means any signed-in user, `client` means a Client-role user only. A new mismatch exits non-zero; `/api/hr/employees` is on the known list so the detector does not cry wolf.
+
+First partial run (6 endpoints x 12 roles, 72 pairs) found: Finance Manager holds `tasks.view` and `content.view` in its own permission list, and `GET /api/tasks` and `GET /api/content/kanban` answer 403 for that role while Project Manager, Account Manager and Designer with the same permissions get 200. That is a permission the app reports and does not honour.

@@ -998,11 +998,12 @@ MIX_STEPS = (("pm", "create_project"), ("pm", "create_task"), ("am", "create_con
 MIX_MODE = True
 MODULE_PREFIXES = (("/api/projects", "projects"), ("/api/tasks", "taskmanagement"),
                    ("/api/content", "content"), ("/api/finance", "finance"),
-                   ("/api/timetracking", "timetracking"), ("/api/crm", "crm"),
-                   ("/api/hr", "hr"), ("/api/tenant", "tenant"),
-                   ("/api/identity", "identity"), ("/api/dashboard", "dashboard"),
-                   ("/api/mentions", "identity"), ("/api/reports", "reports"),
-                   ("/api/public", "public"))
+                   ("/api/timetracking", "timetracking"), ("/api/crm/client-portal", "portal"),
+                   ("/api/crm", "crm"), ("/api/hr", "hr"), ("/api/tenant", "tenant"),
+                   ("/api/identity/profile", "settings"), ("/api/identity", "identity"),
+                   ("/api/subscriptions", "billing"), ("/api/notifications", "notifications"),
+                   ("/api/dashboard", "dashboard"), ("/api/mentions", "identity"),
+                   ("/api/reports", "reports"), ("/api/public", "public"))
 
 
 def module_of(endpoint: str) -> str:
@@ -1267,6 +1268,366 @@ def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> i
 
 
 # ---------------------------------------------------------------------------
+# module coverage: the modules the hourly mix never touched
+# ---------------------------------------------------------------------------
+# Each one is its own episode, run per company, so a report names the module and
+# the company. Every call carries an expectation (what the app should answer) and
+# the episode keeps the verdict, because a module nobody asserted on is not
+# coverage.
+MODULE_NAMES = ("portal", "billing", "notifications", "hr")
+# requests one episode costs per company, measured, used to raise the budget
+# floor so module coverage never starves the mix it was added to
+MODULE_COST = {"portal": 10, "billing": 11, "notifications": 4, "hr": 9}
+
+
+def _status_of(err: "SimError") -> int:
+    m = re.search(r"-> (\d{3})\b", str(err))
+    return int(m.group(1)) if m else 0
+
+
+def _persona_by_role(c: "Company", role: str) -> str | None:
+    for p in c.personas:
+        if (p.get("role") or "") == role and p.get("email"):
+            return p["email"]
+    return None
+
+
+def _ts(value) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _try(c: "Company", who: str, method: str, path: str, out: dict, *,
+         payload=None, write: bool = False, want=200, label: str = "module",
+         note: str = ""):
+    """One call with its expectation attached. Never raises."""
+    try:
+        body = c.call(who, method, path, payload, write=write, label=label)
+        got, err = 200, ""
+    except SimError as e:
+        body, got, err = None, _status_of(e), str(e)[:200]
+    wanted = want if isinstance(want, tuple) else (want,)
+    ok = got in wanted
+    out["expectations"].append({
+        "endpoint": f"{method} {template_path(path)}",
+        "want": want, "got": got, "verdict": "ok" if ok else "MISMATCH",
+        "role": c.role_of(who), "note": note or ("" if ok else err)})
+    return body
+
+
+def episode_portal(c: "Company", run_start: str) -> dict:
+    """What the customer sees: the client portal driven as this company's client."""
+    out = {"module": "portal", "company": c.name, "expectations": [], "skipped": []}
+    client = _persona_by_role(c, "Client")
+    if not client:
+        out["skipped"].append("this scenario has no Client persona")
+        return out
+    me = _try(c, client, "GET", "/api/crm/client-portal/me", out, label="portal_me")
+    account = me.get("clientAccountId") if isinstance(me, dict) else None
+    reqs = _try(c, client, "GET", "/api/crm/client-portal/requests", out, label="portal_requests")
+    items = (reqs or {}).get("items") or [] if isinstance(reqs, dict) else []
+    if items:
+        rid = items[0].get("id")
+        _try(c, client, "GET", f"/api/crm/client-portal/requests/{rid}", out,
+             label="portal_request")
+        _try(c, client, "POST", f"/api/crm/client-portal/requests/{rid}/comments", out,
+             payload={"content": f"{TAG} portal comment"}, write=True, want=(200, 201),
+             label="portal_comment")
+    else:
+        out["skipped"].append("no portal request to read or comment on")
+    approvals = _try(c, client, "GET", "/api/crm/client-portal/approvals", out,
+                     label="portal_approvals")
+    rows = (approvals or {}).get("items") or [] if isinstance(approvals, dict) else []
+    pending = [a for a in rows
+               if str(a.get("status") or "").lower() == "pending"
+               and str(a.get("title") or "").startswith(TAG)]
+    if pending:
+        # only a SIM item: the harness approves its own content, never the
+        # agency's real approval queue
+        _try(c, client, "POST", f"/api/crm/client-portal/approvals/{pending[0]['id']}/decision",
+             out, payload={"decision": "Approved", "comment": f"{TAG} client decision"},
+             write=True, want=(200, 201, 204), label="portal_decision",
+             note="payload shape unverified; a 400 here is the harness, not the app")
+    else:
+        out["skipped"].append("no pending SIM approval for the client to decide")
+    _try(c, client, "GET", "/api/crm/client-portal/tasks", out, label="portal_tasks")
+    _try(c, client, "GET", "/api/finance/portal/invoices", out, label="portal_invoices")
+    owner = c.personas[0]["email"]
+    if account:
+        # the access screen is a list filtered by account, not a path segment:
+        # /access/{id} answers 404 for an id the list itself returns
+        _try(c, owner, "GET",
+             f"/api/crm/client-portal/access?clientAccountId={account}", out,
+             label="portal_access")
+    else:
+        out["skipped"].append("portal access needs a client account id; /me returned none")
+    return out
+
+
+def episode_billing(c: "Company", run_start: str) -> dict:
+    """Plan and subscription state, usage, and the settings update path.
+
+    Nothing here charges, changes the plan, changes auto-renew or redeems a
+    coupon: those are recorded as not covered instead of called.
+    """
+    out = {"module": "billing", "company": c.name, "expectations": [], "skipped": []}
+    owner = c.personas[0]["email"]
+    _try(c, owner, "GET", "/api/subscriptions/me", out, label="billing_subscription")
+    for label, path in (("billing_overview", "/api/subscriptions/my-overview"),
+                        ("billing_usage", "/api/subscriptions/my-usage"),
+                        ("billing_seats", "/api/subscriptions/my-seats"),
+                        ("billing_plans", "/api/subscriptions/plans"),
+                        ("billing_modules", "/api/subscriptions/my-modules")):
+        _try(c, owner, "GET", path, out, label=label)
+    _try(c, owner, "GET", "/api/identity/profile", out, label="settings_profile")
+    st = _try(c, owner, "GET", "/api/identity/profile/settings", out, label="settings_read")
+    if isinstance(st, dict) and st.get("density"):
+        before = str(st["density"])
+        flip = "Compact" if before != "Compact" else "Comfortable"
+        changed = _try(c, owner, "PUT", "/api/identity/profile/settings", out,
+                       payload={"density": flip}, write=True, want=(200, 204),
+                       label="settings_update")
+        if changed is not None or out["expectations"][-1]["got"] in (200, 204):
+            _try(c, owner, "PUT", "/api/identity/profile/settings", out,
+                 payload={"density": before}, write=True, want=(200, 204),
+                 label="settings_restore")
+            after = _try(c, owner, "GET", "/api/identity/profile/settings", out,
+                         label="settings_verify")
+            if isinstance(after, dict) and str(after.get("density")) != before:
+                out["expectations"].append({
+                    "endpoint": "GET /api/identity/profile/settings", "want": f"density {before}",
+                    "got": after.get("density"), "verdict": "MISMATCH",
+                    "role": c.role_of(owner),
+                    "note": "the settings update was not restored to its earlier value"})
+    else:
+        out["skipped"].append("settings read did not return a density, so the update path "
+                              "was not exercised")
+    out["skipped"].append("billing writes not covered by policy: no charge, no plan change, "
+                          "no auto-renew change, no coupon redemption, and no payment-method "
+                          "read endpoint exists to call")
+    return out
+
+
+def episode_notifications(c: "Company", run_start: str) -> dict:
+    """The notification list, the unread count, mark-read, and the assertion that
+    a write in this run produced a notification."""
+    out = {"module": "notifications", "company": c.name, "expectations": [], "skipped": []}
+    owner = c.personas[0]["email"]
+    rows = _try(c, owner, "GET", "/api/notifications", out, label="notif_list")
+    _try(c, owner, "GET", "/api/notifications/unread-count", out, label="notif_unread")
+    items = rows if isinstance(rows, list) else (rows or {}).get("items") or []
+    unread = [n for n in items if not n.get("isRead")]
+    if unread:
+        _try(c, owner, "POST", f"/api/notifications/{unread[0]['id']}/read", out,
+             write=True, want=(200, 204), label="notif_mark_read")
+    else:
+        out["skipped"].append("no unread notification to mark read")
+    start = _ts(run_start)
+    wrote = [e for e in list(REC.events)
+             if e.get("company") == c.name and e.get("write") and _ts(e.get("ts"))
+             and e.get("label") != "notif_mark_read"]
+    wrote = [e for e in wrote if start and _ts(e.get("ts")) >= start]
+    fresh = [n for n in items
+             if start and _ts(n.get("createdAtUtc")) and _ts(n.get("createdAtUtc")) >= start]
+    if wrote:
+        out["expectations"].append({
+            "endpoint": "GET /api/notifications",
+            "want": f">=1 notification for {len(wrote)} write(s)",
+            "got": len(fresh), "verdict": "ok" if fresh else "MISMATCH",
+            "role": c.role_of(owner),
+            "note": "" if fresh else "this run wrote rows in this company and no notification "
+                                    "was created for them"})
+    return out
+
+
+def episode_hr(c: "Company", run_start: str) -> dict:
+    """HR reads as the owner, then the known defect: hr.view granted, still 403."""
+    out = {"module": "hr", "company": c.name, "expectations": [], "skipped": []}
+    owner = c.personas[0]["email"]
+    _try(c, owner, "GET", "/api/hr/employees", out, label="hr_employees")
+    _try(c, owner, "GET", "/api/hr/settings", out, label="hr_settings")
+    _try(c, owner, "GET", "/api/hr/leaves", out, label="hr_leaves")
+    _try(c, owner, "GET", "/api/hr/attendance", out, label="hr_attendance")
+    who = next((p["email"] for p in c.personas[1:] if p.get("email")), None)
+    if not who:
+        out["skipped"].append("no non-owner persona to hold hr.view")
+        return out
+    uid = c.user_id(who)
+    if not uid:
+        out["skipped"].append("no user id for the persona, so the override cannot be set")
+        return out
+    override = f"/api/tenant/agencies/{c.agency}/team-members/{uid}/permission-overrides"
+    try:
+        held_before = "hr.view" in c.perms_of(who)
+    except SimError:
+        held_before = False
+    granted = False
+    try:
+        c.call(owner, "PUT", override, {"granted": ["hr.view"], "denied": []},
+               write=True, label="hr_grant")
+        granted = True
+        c.drop_token(who)          # the token issued before the grant does not carry it
+        row = _try(c, who, "GET", "/api/hr/employees", out, want=200,
+                   label="hr_employees_granted")
+        if row is None and out["expectations"] and out["expectations"][-1]["got"] == 403:
+            out["expectations"][-1]["note"] = (
+                "hr.view is granted to this persona and the endpoint still answers 403"
+                + (" (it already held hr.view before the grant)" if held_before else ""))
+        elif out["expectations"]:
+            out["expectations"][-1]["note"] = (
+                f"hr.view {'was already held' if held_before else 'was granted for this check'}"
+                f" and the endpoint answered 200")
+    except SimError as e:
+        out["expectations"].append({
+            "endpoint": "PUT .../permission-overrides", "want": 200, "got": _status_of(e),
+            "verdict": "MISMATCH", "role": c.role_of(owner),
+            "note": f"could not grant hr.view for the defect check: {str(e)[:160]}"})
+    finally:
+        if granted:
+            try:
+                c.call(owner, "PUT", override, {"granted": [], "denied": []},
+                       write=True, label="hr_revoke")
+            except SimError as e:
+                note_finding(f"{c.name}: the hr.view override could not be cleared: {str(e)[:160]}")
+            c.drop_token(who)
+    return out
+
+
+MODULE_EPISODES = {"portal": episode_portal, "billing": episode_billing,
+                   "notifications": episode_notifications, "hr": episode_hr}
+
+
+# ---------------------------------------------------------------------------
+# permission matrix: 12 roles x 30 endpoints, one line per pair, twice a day
+# ---------------------------------------------------------------------------
+# The expected answer comes from the app's own permission set for that user
+# (/api/identity/context), so the oracle is the product's data: a role that holds
+# the endpoint's permission must get 200, a role that does not must get 403.
+# "any" = any signed-in user; "client" = a Client-role user only.
+MATRIX_ENDPOINTS = (
+    ("GET", "/api/projects", "projects.view"),
+    ("GET", "/api/tasks", "tasks.view"),
+    ("GET", "/api/content/kanban", "content.view"),
+    ("GET", "/api/content/approvals/queue", "content.view"),
+    ("GET", "/api/finance/invoices", "finance.view"),
+    ("GET", "/api/finance/expenses", "finance.view"),
+    ("GET", "/api/crm/clients", "clients.view"),
+    ("GET", "/api/crm/leads", "leads.view"),
+    ("GET", "/api/timetracking/entries", "timetracking.view"),
+    ("GET", "/api/mentions/members", "any"),
+    ("GET", "/api/tenant/agencies/{agency}/team-members", "members.view"),
+    ("GET", "/api/hr/employees", "hr.view"),
+    ("GET", "/api/hr/settings", "hr.manage"),
+    ("GET", "/api/hr/leaves", "hr.view"),
+    ("GET", "/api/hr/attendance", "hr.view"),
+    ("GET", "/api/notifications", "any"),
+    ("GET", "/api/notifications/unread-count", "any"),
+    ("GET", "/api/subscriptions/me", "billing.view"),
+    ("GET", "/api/subscriptions/my-overview", "billing.view"),
+    ("GET", "/api/subscriptions/my-usage", "billing.view"),
+    ("GET", "/api/subscriptions/my-seats", "billing.view"),
+    ("GET", "/api/subscriptions/plans", "any"),
+    ("GET", "/api/subscriptions/my-modules", "billing.view"),
+    ("GET", "/api/identity/profile", "any"),
+    ("GET", "/api/identity/profile/settings", "any"),
+    ("GET", "/api/identity/context", "any"),
+    ("GET", "/api/crm/client-portal/me", "client"),
+    ("GET", "/api/crm/client-portal/requests", "client"),
+    ("GET", "/api/crm/client-portal/approvals", "client"),
+    ("GET", "/api/finance/portal/invoices", "client"),
+)
+
+# mismatches we already know about, so the detector does not cry wolf every run
+KNOWN_MATRIX_ENDPOINTS = {"GET /api/hr/employees"}
+
+
+def _matrix_known(row: dict) -> bool:
+    return row["endpoint"] in KNOWN_MATRIX_ENDPOINTS
+
+
+def mode_matrix(api: Api, companies: list[Company], args) -> dict:
+    """One agency per run (rotating), every role in it, every endpoint, one line each."""
+    if not companies:
+        return {"matrix": {"company": "", "rows": [], "mismatches": [],
+                           "new_mismatches": [], "skipped": "no scenarios"}}
+    idx = len(read_history(Path(args.state_dir))) % len(companies)
+    c = companies[idx]
+    if not c.ready:
+        c.connect()
+    rows: list[dict] = []
+    for p in c.personas[:12]:
+        email = p["email"]
+        role = c.role_of(email)
+        try:
+            perms = c.perms_of(email)
+        except SimError as e:
+            rows.append({"role": role, "endpoint": "-", "want": "-", "got": _status_of(e),
+                         "verdict": "MISMATCH", "note": "identity context failed"})
+            continue
+        for method, path, need in MATRIX_ENDPOINTS:
+            real = path.replace("{agency}", c.agency or "")
+            if "{" in real:
+                continue
+            if need == "any":
+                want = 200
+            elif need == "client":
+                want = 200 if role == "Client" else 403
+            else:
+                want = 200 if need in perms else 403
+            try:
+                c.call(email, method, real, label="matrix")
+                got = 200
+            except SimError as e:
+                got = _status_of(e)
+            rows.append({"role": role, "endpoint": f"{method} {template_path(path)}",
+                         "want": want, "got": got,
+                         "verdict": "ok" if got == want else "MISMATCH", "note": ""})
+    mism = [r for r in rows if r["verdict"] != "ok"]
+    return {"matrix": {"company": c.name, "agency": c.agency, "rows": rows,
+                       "roles": len({r["role"] for r in rows}),
+                       "endpoints": len({r["endpoint"] for r in rows}),
+                       "mismatches": mism,
+                       "new_mismatches": [r for r in mism if not _matrix_known(r)]}}
+
+
+def matrix_report_markdown(info: dict) -> str:
+    m = info.get("matrix") or {}
+    rows = m.get("rows") or []
+    mism = m.get("mismatches") or []
+    started = (info.get("started_at") or "")[:19].replace("T", " ")
+    lines = [f"# Permission matrix {run_id_of(info)}", "",
+             f"- started: {started}Z",
+             f"- agency: {m.get('company', '-')} ({m.get('agency') or 'no agency id'})",
+             f"- roles: {m.get('roles', 0)}, endpoints: {m.get('endpoints', 0)}, "
+             f"pairs: {len(rows)}",
+             f"- expected answers: {len(rows) - len(mism)} correct, {len(mism)} wrong",
+             f"- oracle: the permissions the app reports for each user "
+             f"(/api/identity/context)"]
+    if info.get("fatal"):
+        lines.append(f"- **run failed**: {info['fatal']}")
+    lines.append("")
+    if mism:
+        lines.append("## Mismatches")
+        lines.append("")
+        lines.append("| role | endpoint | expected | actual | note |")
+        lines.append("|---|---|---|---|---|")
+        for r in mism:
+            known = "known defect" if _matrix_known(r) else "new"
+            lines.append(f"| {r['role']} | {r['endpoint']} | {r['want']} | {r['got']} | {known} |")
+        lines.append("")
+    lines.append("## Every role-endpoint pair")
+    lines.append("")
+    lines.append("```")
+    for r in rows:
+        lines.append(f"{r['role']:<18} | {r['endpoint']:<44} | expected {str(r['want']):<4} "
+                     f"| got {str(r['got']):<4} | {'ok' if r['verdict'] == 'ok' else 'MISMATCH'}")
+    lines.append("```")
+    lines.append("")
+    return "\n".join(lines)
+
+# ---------------------------------------------------------------------------
 # modes
 # ---------------------------------------------------------------------------
 def load_scenarios(paths: list[str]) -> list[dict]:
@@ -1353,13 +1714,18 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
     ceiling = min(plan["requests"], max(20, args.max_requests))
     from_curve = int(ceiling * weight)
     cover_all = getattr(args, "cover", "rotate") == "all"
+    module_mode = getattr(args, "modules", "rotate")
+    per_company_modules = (sum(MODULE_COST.values()) if module_mode == "all"
+                           else (max(MODULE_COST.values()) if module_mode == "rotate" else 0))
+    module_budget = per_company_modules * (len(companies) if cover_all else 3)
     budget_floor = (max(LIVE_BUDGET_FLOOR, PER_COMPANY_REQUESTS * len(companies))
-                    if cover_all else LIVE_BUDGET_FLOOR)
+                    if cover_all else LIVE_BUDGET_FLOOR) + module_budget
     REC.max_requests = max(budget_floor, from_curve)
     info.update({"row_counts": counts_now, "ramp": plan, "ramp_ceiling": ceiling,
                  "row_counts_note": info_counts_note, "row_counts_source": count_source,
                  "row_counts_partial": partial, "budget_floor": budget_floor,
-                 "budget_from_curve": from_curve, "cover": "all" if cover_all else "rotate"})
+                 "budget_from_curve": from_curve, "cover": "all" if cover_all else "rotate",
+                 "module_mode": module_mode, "module_budget": module_budget})
     workers = max(LIVE_WORKER_FLOOR_ALL if cover_all else LIVE_WORKER_FLOOR,
                   min(args.workers, int(round(args.workers * max(weight, 0.2)))))
     info["workers"] = workers
@@ -1382,6 +1748,30 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
             ran += 1
         info["mix_episodes"] = ran
         info["agencies_touched"] = [c.name for c, _ in order[:ran]]
+    # module coverage: the four modules the hourly mix never touched. rotate
+    # (default) gives each company one module per run, all gives every module to
+    # every company the run drives; either way each episode is its own line.
+    module_out: list = []
+    if module_mode != "off":
+        if MIX_MODE and info.get("agencies_touched"):
+            targets = [c for c in companies if c.name in info["agencies_touched"]]
+        else:
+            targets = companies[:max(2, min(len(companies), 3))]
+        slot = len(read_history(Path(args.state_dir))) % len(MODULE_NAMES)
+        for i, c in enumerate(targets):
+            if not REC.budget_left():
+                break
+            names = (MODULE_NAMES if module_mode == "all"
+                     else (MODULE_NAMES[(slot + i) % len(MODULE_NAMES)],))
+            for name in names:
+                if not REC.budget_left():
+                    break
+                try:
+                    module_out.append(MODULE_EPISODES[name](c, info["started_at"]))
+                except Exception as e:  # noqa: BLE001
+                    module_out.append({"module": name, "company": c.name, "expectations": [],
+                                       "skipped": [f"harness error: {type(e).__name__}: {e}"]})
+    info["modules"] = module_out
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = []
         i = 0
@@ -3465,6 +3855,28 @@ def run_report_markdown(info: dict, counts: dict | None = None,
     for mod, m in modules.items():
         lines.append(f"| {mod} | {m['requests']} | {m['writes']} | {m['errors']} |")
     lines.append("")
+    if info.get("modules"):
+        lines.append("## Module coverage (client portal, billing, notifications, hr)")
+        lines.append("")
+        pairs = [e for m in info["modules"] for e in (m.get("expectations") or [])]
+        bad = [e for e in pairs if e["verdict"] != "ok"]
+        lines.append(f"- expectations: {len(pairs) - len(bad)} met, {len(bad)} not met "
+                     f"(mode {info.get('module_mode', 'rotate')})")
+        for m in info["modules"]:
+            lines.append("")
+            lines.append(f"### {m['module']} - {m['company']}")
+            lines.append("")
+            if m.get("expectations"):
+                lines.append("| endpoint | role | expected | got | verdict |")
+                lines.append("|---|---|---|---|---|")
+                for e in m["expectations"]:
+                    want = e["want"]
+                    want = "/".join(str(w) for w in want) if isinstance(want, tuple) else str(want)
+                    lines.append(f"| {e['endpoint']} | {e.get('role', '')} | {want} | "
+                                 f"{e['got']} | {e['verdict']} |")
+            for note in m.get("skipped") or []:
+                lines.append(f"- not covered: {note}")
+        lines.append("")
     lines.append("## Response time per endpoint (cold starts excluded)")
     lines.append("")
     lines.append("| endpoint | n | p50 | p95 | p99 | p95 vs previous run |")
@@ -3721,7 +4133,8 @@ def mode_report(state_dir: Path, args) -> dict:
 # ---------------------------------------------------------------------------
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description="AgencyOS company-workflow simulation harness")
-    ap.add_argument("--mode", required=True, choices=["seed", "live", "probe", "reset", "report"])
+    ap.add_argument("--mode", required=True,
+                    choices=["seed", "live", "probe", "reset", "report", "matrix"])
     ap.add_argument("--scenario", action="append", default=[], help="scenario file (repeatable)")
     ap.add_argument("--all-scenarios", action="store_true", help="run every file in scenarios/")
     ap.add_argument("--base-url", default=os.environ.get("SIM_BASE_URL", ""))
@@ -3750,6 +4163,10 @@ def main(argv: list[str]) -> int:
                     help="live mode: one random story instead of every module")
     ap.add_argument("--no-stories", action="store_true",
                     help="live mode: skip the rotated story for this run")
+    ap.add_argument("--modules", choices=["off", "rotate", "all"],
+                    default=os.environ.get("SIM_MODULES", "rotate"),
+                    help="live mode: off, rotate (one module per company per run) or "
+                         "all (every module for every company the run drives)")
     ap.add_argument("--print-markdown", action="store_true")
     ap.add_argument("--out", default="", help="write the run JSON here")
     args = ap.parse_args(argv)
@@ -3796,6 +4213,8 @@ def main(argv: list[str]) -> int:
             info.update(mode_probe(api, companies, args))
         elif args.mode == "reset":
             info.update(mode_reset(api, companies, args))
+        elif args.mode == "matrix":
+            info.update(mode_matrix(api, companies, args))
     except SimError as e:
         info["fatal"] = str(e)
         print(f"sim error: {e}", file=sys.stderr)
@@ -3842,7 +4261,20 @@ def main(argv: list[str]) -> int:
                     lines.append(f"`{e.get('endpoint')}` {e.get('status')} {e.get('error_code') or ''}"
                                  f" {(e.get('response') or '')[:120]}")
             info["slack"] = notify_slack("\n".join(lines[:12]))
-    if args.mode in ("live", "probe", "seed"):
+    if args.mode == "matrix":
+        info["matrix_report"] = matrix_report_markdown(info)
+        try:
+            Path("matrix-report.md").write_text(info["matrix_report"], encoding="utf-8")
+        except OSError:
+            pass
+        info["notion"] = notion_append(f"SIM permission matrix {run_id_of(info)}",
+                                       info["matrix_report"])
+        if (info.get("matrix") or {}).get("new_mismatches") and not args.no_notify:
+            lines = ["*AgencyOS permission matrix - new mismatches*"]
+            for r in (info["matrix"]["new_mismatches"])[:10]:
+                lines.append(f"`{r['endpoint']}` {r['role']} expected {r['want']} got {r['got']}")
+            info["slack"] = notify_slack("\n".join(lines[:12]))
+    if args.mode in ("live", "probe", "seed", "matrix"):
         append_history(state_dir, info)
 
     # instant alert: a new error, or a p95 that doubled against the stored baseline
@@ -3854,6 +4286,10 @@ def main(argv: list[str]) -> int:
     if args.out:
         Path(args.out).write_text(json.dumps(info, indent=2), encoding="utf-8")
     print(json.dumps(info["summary"]))
+    if args.mode == "matrix":
+        print(info.get("matrix_report", ""))
+        new = (info.get("matrix") or {}).get("new_mismatches") or []
+        return 1 if (info.get("fatal") or new) else 0
     if info.get("fatal"):
         return 1
     return 0

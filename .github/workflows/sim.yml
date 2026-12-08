@@ -55,6 +55,9 @@ on:
       cover:
         description: "rotate (a slice of companies per run) | all (every company in every run)"
         default: "rotate"
+      modules:
+        description: "off | rotate (one new module per company per run) | all (portal, billing, notifications, hr for every company the run drives)"
+        default: "rotate"
 
 concurrency:
   group: sim-burst
@@ -79,6 +82,9 @@ env:
   # all: every company in every run (the ten-company profile). Switching is one
   # repo variable, SIM_COVER=all, with no code change and no commit.
   SIM_COVER: ${{ vars.SIM_COVER || 'rotate' }}
+  # the four modules the hourly mix never touched (client portal, billing,
+  # notifications, hr): off | rotate | all, one repo variable, no code change
+  SIM_MODULES: ${{ vars.SIM_MODULES || 'rotate' }}
 
 jobs:
   burst:
@@ -111,6 +117,7 @@ jobs:
           WORKERS_IN: ${{ inputs.workers || '10' }}
           PROFILE: ${{ inputs.profile || 'workday' }}
           COVER_IN: ${{ inputs.cover || 'rotate' }}
+          MODULES_IN: ${{ inputs.modules || 'rotate' }}
         run: |
           set -euo pipefail
           SOAK="${SOAK_MINUTES:-60}"
@@ -135,6 +142,7 @@ jobs:
             --duration "$DURATION" \
             --max-requests "$BUDGET" \
             --cover "${COVER_IN:-rotate}" \
+            --modules "${MODULES_IN:-rotate}" \
             $EXTRA \
             --state-dir state --out run.json
 
@@ -147,6 +155,7 @@ jobs:
           python runner.py --mode live --all-scenarios \
             --workers 6 --duration 240 --max-requests 600 \
             --cover "${SIM_COVER:-rotate}" \
+            --modules "${SIM_MODULES:-rotate}" \
             --state-dir state --out run.json
           cat run-report.md >> "$GITHUB_STEP_SUMMARY" || true
           cat run-report.md
