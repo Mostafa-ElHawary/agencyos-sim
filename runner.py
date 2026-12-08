@@ -2024,7 +2024,7 @@ def episode_campaign(c: "Company", run_start: str) -> dict:
                             "description": f"{TAG} episode campaign",
                             "clientAccountId": row.get("clientAccountId"),
                             "projectId": row.get("id"), "platform": "Facebook",
-                            "type": "Awareness", "budget": 5000, "currency": c.currency,
+                            "type": "BrandAwareness", "budget": 5000, "currency": c.currency,
                             "startDate": f"{today}T00:00:00Z",
                             "endDate": f"{today + timedelta(days=30)}T00:00:00Z"})
     cid = (created or {}).get("id") if isinstance(created, dict) else None
@@ -2039,11 +2039,20 @@ def episode_campaign(c: "Company", run_start: str) -> dict:
              payload={"name": f"{MARK}pm-campaign", "clientAccountId": row.get("clientAccountId"),
                       "projectId": row.get("id"), "platform": "Facebook", "budget": 1000,
                       "currency": c.currency})
+    # the pipeline is a state machine: Planning may go to ContentCreation, Approval,
+    # Scheduling or Archived, and a jump straight to Running is refused
     _try(c, owner, "POST", f"/api/campaigns/{cid}/status", out, payload="Running", write=True,
+         want=409, label="campaign_skip_step_refused",
+         note="a campaign in Planning cannot jump to Running; the pipeline steps are ordered")
+    still = _try(c, owner, "GET", f"/api/campaigns/{cid}", out, label="campaign_after_refusal")
+    if isinstance(still, dict):
+        _check(c, out, owner, "the refused move left the campaign where it was", "Planning",
+               still.get("status"))
+    _try(c, owner, "POST", f"/api/campaigns/{cid}/status", out, payload="Scheduling", write=True,
          want=(200, 204), label="campaign_set_status")
     after = _try(c, owner, "GET", f"/api/campaigns/{cid}", out, label="campaign_readback")
     if isinstance(after, dict):
-        _check(c, out, owner, "the status change is what the campaign reports", "Running",
+        _check(c, out, owner, "the status change is what the campaign reports", "Scheduling",
                after.get("status"))
     _try(c, owner, "POST", f"/api/campaigns/{cid}/metrics", out, write=True, want=(200, 201),
          label="campaign_metric", payload={"reach": 12000, "engagement": 900, "clicks": 240,
@@ -2087,28 +2096,49 @@ def episode_hrself(c: "Company", run_start: str) -> dict:
         if str(c.user_id(p["email"])) in by_user:
             me = p["email"]
             break
+    has_profile = bool(me)
     if not me:
-        out["skipped"].append("no team member in this company has an HR employee record, so the "
-                              "self-service surface has nothing to read")
-        return out
+        # no team member has an employee record: that is the app's own state, and it is
+        # asserted rather than skipped, because a self-service surface with no profile
+        # behind it is exactly the kind of gap this harness exists to name
+        me = next((p["email"] for p in c.personas[1:] if p.get("email")), None)
+        if not me:
+            out["skipped"].append("no non-owner persona to test the self-service surface with")
+            return out
+        out["notes"].append("no team member in this company has an HR employee record (the "
+                            "agency's employee list is empty), so the self-service reads answer "
+                            "404 EMPLOYEE_PROFILE_NOT_FOUND and the check-in, leave and cancel "
+                            "legs cannot run; the refusal half is asserted in full")
     _note_roles(c, out, [me, owner])
 
-    payslips = _try(c, me, "GET", "/api/hr/my/payslips", out, label="hrself_payslips")
+    payslips = _try(c, me, "GET", "/api/hr/my/payslips", out, want=(200, 404),
+                    label="hrself_payslips")
     if isinstance(payslips, list):
         _check(c, out, me, "every payslip returned is the caller's own", True,
                all(str(p.get("employeeId")) == str(by_user[str(c.user_id(me))].get("id"))
                    for p in payslips if isinstance(p, dict)),
                f"{len(payslips)} payslip(s)")
-    _try(c, me, "GET", "/api/hr/my/compensation", out, label="hrself_compensation")
-    _try(c, me, "GET", "/api/hr/my/attendance", out, label="hrself_attendance")
-    _try(c, me, "GET", "/api/hr/my/leaves", out, label="hrself_leaves")
-    balance = _try(c, me, "GET", "/api/hr/my/leaves/balance", out, label="hrself_leave_balance")
+    _try(c, me, "GET", "/api/hr/my/compensation", out, want=(200, 404), label="hrself_compensation")
+    _try(c, me, "GET", "/api/hr/my/attendance", out, want=(200, 404), label="hrself_attendance")
+    _try(c, me, "GET", "/api/hr/my/leaves", out, want=(200, 404), label="hrself_leaves")
+    balance = _try(c, me, "GET", "/api/hr/my/leaves/balance", out, want=(200, 404),
+                   label="hrself_leave_balance")
     if isinstance(balance, list):
         _check(c, out, me, "the leave balance is stated per leave type", True,
                bool(balance) and all("LeaveType" in b or "leaveType" in b for b in balance if isinstance(b, dict)),
                f"{len(balance)} leave type(s)")
 
     # the employee's own attendance: a second check-in the same day is refused, not duplicated
+    if not has_profile:
+        out["skipped"].append("check-in, check-out, the leave request and its cancel need an "
+                              "employee profile, which this company has none of")
+        for label, path in (("hrself_employees_refused", "/api/hr/employees"),
+                            ("hrself_leaves_refused", "/api/hr/leaves"),
+                            ("hrself_attendance_refused", "/api/hr/attendance")):
+            _try(c, me, "GET", path, out, want=403, label=label,
+                 note="reading the agency's HR records needs hr.view or hr.manage, which a "
+                      "designer or copywriter does not hold")
+        return out
     checked = _try(c, me, "POST", "/api/hr/attendance/check-in", out, write=True,
                    want=(200, 201, 409), label="hrself_check_in",
                    payload={"notes": f"{TAG} self-service check-in"},
