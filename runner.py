@@ -1276,12 +1276,12 @@ def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> i
 # coverage.
 MODULE_NAMES = ("contracts", "ai", "admin", "platformsecurity", "campaign",
                 "collaboration", "operations", "resource",
-                "portal", "billing", "notifications", "hr")
+                "portal", "billing", "notifications", "hr", "hrself")
 # requests one episode costs per company, measured, used to raise the budget
 # floor so module coverage never starves the mix it was added to
 MODULE_COST = {"contracts": 33, "ai": 16, "admin": 12, "platformsecurity": 14,
                "campaign": 12, "collaboration": 10, "operations": 10, "resource": 8,
-               "portal": 10, "billing": 11, "notifications": 4, "hr": 9}
+               "portal": 10, "billing": 11, "notifications": 4, "hr": 9, "hrself": 18}
 # the writes that must leave a notification behind, so the assertion does not
 # count a settings change or a portal comment as one that should have
 NOTIFY_LABELS = {"create_project", "create_task", "create_content", "create_invoice",
@@ -2064,12 +2064,101 @@ def episode_campaign(c: "Company", run_start: str) -> dict:
     return out
 
 
+def episode_hrself(c: "Company", run_start: str) -> dict:
+    """My Compensation & Payroll: the employee's own record, and the refusal that proves it.
+
+    A team member reads their own payslips, compensation, attendance and leave balance,
+    checks in and out, files a leave request and cancels it, and is then refused the HR
+    screens that need hr.view. That pair is the whole point: the self-service surface is
+    open to the employee and the agency-wide screens are not.
+    """
+    out = {"module": "hrself", "company": c.name, "expectations": [], "skipped": [],
+           "roles": [], "notes": []}
+    owner = c.personas[0]["email"]
+    employees = _try(c, owner, "GET", "/api/hr/employees", out, label="hrself_employees_as_owner")
+    rows = (employees if isinstance(employees, list)
+            else (employees or {}).get("items") or (employees or {}).get("employees") or [])
+    by_user = {str(r.get("userId")): r for r in rows if isinstance(r, dict)}
+    # the team member whose own employee record this agency actually holds
+    me = None
+    for p in c.personas[1:]:
+        if p.get("role") == "Client" or not p.get("email"):
+            continue
+        if str(c.user_id(p["email"])) in by_user:
+            me = p["email"]
+            break
+    if not me:
+        out["skipped"].append("no team member in this company has an HR employee record, so the "
+                              "self-service surface has nothing to read")
+        return out
+    _note_roles(c, out, [me, owner])
+
+    payslips = _try(c, me, "GET", "/api/hr/my/payslips", out, label="hrself_payslips")
+    if isinstance(payslips, list):
+        _check(c, out, me, "every payslip returned is the caller's own", True,
+               all(str(p.get("employeeId")) == str(by_user[str(c.user_id(me))].get("id"))
+                   for p in payslips if isinstance(p, dict)),
+               f"{len(payslips)} payslip(s)")
+    _try(c, me, "GET", "/api/hr/my/compensation", out, label="hrself_compensation")
+    _try(c, me, "GET", "/api/hr/my/attendance", out, label="hrself_attendance")
+    _try(c, me, "GET", "/api/hr/my/leaves", out, label="hrself_leaves")
+    balance = _try(c, me, "GET", "/api/hr/my/leaves/balance", out, label="hrself_leave_balance")
+    if isinstance(balance, list):
+        _check(c, out, me, "the leave balance is stated per leave type", True,
+               bool(balance) and all("LeaveType" in b or "leaveType" in b for b in balance if isinstance(b, dict)),
+               f"{len(balance)} leave type(s)")
+
+    # the employee's own attendance: a second check-in the same day is refused, not duplicated
+    checked = _try(c, me, "POST", "/api/hr/attendance/check-in", out, write=True,
+                   want=(200, 201, 409), label="hrself_check_in",
+                   payload={"notes": f"{TAG} self-service check-in"},
+                   note="409 means this employee already checked in today, which is the cap")
+    if isinstance(checked, dict):
+        _try(c, me, "POST", "/api/hr/attendance/check-out", out, write=True,
+             want=(200, 201, 409), label="hrself_check_out",
+             payload={"notes": f"{TAG} self-service check-out"})
+    else:
+        out["skipped"].append("the check-in did not open a record, so check-out was not called")
+
+    # a leave request the employee files for themselves, then cancels: both halves change state
+    today = datetime.now(UTC).date()
+    leave = _try(c, me, "POST", "/api/hr/leaves", out, write=True, label="hrself_leave_submit",
+                 payload={"leaveType": "Annual",
+                          "startDate": f"{today + timedelta(days=30)}T00:00:00Z",
+                          "endDate": f"{today + timedelta(days=31)}T00:00:00Z",
+                          "reason": f"{TAG} self-service leave request"})
+    lid = (leave or {}).get("id") if isinstance(leave, dict) else None
+    if lid:
+        _check(c, out, me, "a leave request the employee files starts Pending", "Pending",
+               leave.get("status"))
+        cancelled = _try(c, me, "POST", f"/api/hr/leaves/{lid}/cancel", out, write=True,
+                         label="hrself_leave_cancel")
+        if isinstance(cancelled, dict):
+            _check(c, out, me, "the employee can cancel their own pending request", "Cancelled",
+                   cancelled.get("status"))
+    else:
+        out["skipped"].append("no leave request came back, so the cancel leg was not driven")
+    _try(c, me, "GET", "/api/hr/my/requests", out, label="hrself_requests")
+    _try(c, me, "GET", "/api/hr/my/benefits", out, label="hrself_benefits")
+
+    # the refusal half: the same person, the agency-wide HR screens, no hr.view
+    for label, path in (("hrself_employees_refused", "/api/hr/employees"),
+                        ("hrself_leaves_refused", "/api/hr/leaves"),
+                        ("hrself_attendance_refused", "/api/hr/attendance")):
+        _try(c, me, "GET", path, out, want=403, label=label,
+             note="reading the agency's HR records needs hr.view or hr.manage, which a designer "
+                  "or copywriter does not hold")
+    out["skipped"].append("left behind: attendance rows for today and the cancelled leave request "
+                          "have no delete endpoint; the leave is cancelled by the episode itself")
+    return out
+
+
 MODULE_EPISODES = {"portal": episode_portal, "billing": episode_billing,
                    "notifications": episode_notifications, "hr": episode_hr,
                    "contracts": episode_contracts,
                    "ai": episode_ai,
                    "admin": episode_admin, "platformsecurity": episode_platformsecurity,
-                   "campaign": episode_campaign}
+                   "campaign": episode_campaign, "hrself": episode_hrself}
 
 
 # ---------------------------------------------------------------------------
