@@ -1563,12 +1563,38 @@ def episode_client_resolution(c: "Company", run_start: str) -> dict:
     """Every client the agency lists must resolve by id, every run."""
     out = {"module": "client-resolution", "company": c.name, "expectations": [], "skipped": []}
     owner = c.personas[0]["email"]
+    # the same miss that hides a client from a by-id read also empties the list
+    # outright: 200 with zero clients, four times in forty, on an agency that has
+    # 64. Read it again before believing an empty answer.
+    empty_note = ""
+    if not (c.clients or []):
+        try:
+            again = c.call(owner, "GET", "/api/crm/clients", label="clients") or {}
+            rows = again.get("clients", []) if isinstance(again, dict) else []
+        except SimError:
+            rows = []
+        if rows:
+            c.refresh_clients()
+            empty_note = (f"the client list answered 200 with 0 clients, then "
+                          f"{len(rows)} on the next read")
+        else:
+            out["expectations"].append({
+                "endpoint": "GET /api/crm/clients", "want": "rows", "got": 0,
+                "verdict": "MISMATCH", "role": c.role_of(owner),
+                "note": (f"this agency has clients but two reads of the list both came back "
+                         f"empty, X-Agency-Id {c.agency}"),
+            })
+            note_finding(f"{c.name}: the client list answers 200 with 0 clients on two "
+                         f"reads in a row, the same scope miss that hides a client by id")
+            return out
     listed = [str(r.get("id")) for r in (c.clients or []) if r.get("id")]
     pinned = [i for i in KNOWN_UNRESOLVED_CLIENTS.get(str(c.agency), ())]
     todo = pinned + [i for i in listed if i not in pinned][:CLIENT_RESOLUTION_SAMPLE]
     if not todo:
         out["skipped"].append("the client list came back empty, so there is nothing to resolve")
         return out
+    if empty_note:
+        out["skipped"].append(empty_note)
     for cid in todo:
         reads = [_client_read(c, owner, cid)]
         if reads[0]["status"] != 200:
