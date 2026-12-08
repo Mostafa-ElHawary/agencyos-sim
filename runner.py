@@ -1554,6 +1554,11 @@ KNOWN_UNRESOLVED_CLIENTS = {
 # in ten. So one miss proves nothing and two in a row is the signal.
 CLIENT_RESOLUTION_SAMPLE = 8
 CLIENT_RESOLUTION_TRIES = 2
+# The episode runs on this company every run, whether or not the mix drove it, so
+# the determinism count is comparable run to run and the pinned ids are always
+# exercised. The first version ran on whichever company the mix drove first, which
+# meant a run that never touched Dune & Dot produced a number nobody could compare.
+CLIENT_RESOLUTION_COMPANY = "Dune & Dot"
 
 
 def _identity_line() -> str:
@@ -1989,11 +1994,12 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
                                        "skipped": [f"harness error: {type(e).__name__}: {e}"]})
             if "notifications" in names:
                 late_modules.append(c)
-    # the client-resolution check runs every run, on the company this run drives
-    # first, because it is the one assertion that catches the "client not found"
-    # defect directly instead of waiting for a write to trip over it
+    # the client-resolution check runs every run, on the pinned company, because it
+    # is the one assertion that catches the "client not found" defect directly
+    # instead of waiting for a write to trip over it
     if order and REC.budget_left():
-        probe = order[0][0]
+        probe = next((c for c in companies if c.name == CLIENT_RESOLUTION_COMPANY),
+                     order[0][0])
         try:
             if not probe.ready:
                 probe.connect()
