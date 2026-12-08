@@ -1,0 +1,1602 @@
+{
+  "generated_at": "2026-12-08T16:38:22.841358+00:00",
+  "window_hours": 24,
+  "bursts": 35,
+  "requests": 4496,
+  "writes": 1477,
+  "error_rate": 0.058,
+  "cold_starts": 8,
+  "endpoints": {
+    "POST /api/identity/auth/login": {
+      "n": 550,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 606,
+      "p95": 798,
+      "p99": 942,
+      "max": 17322,
+      "cold": 0
+    },
+    "GET /api/identity/context": {
+      "n": 653,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 411,
+      "p95": 590,
+      "p99": 653,
+      "max": 884,
+      "cold": 0
+    },
+    "GET /api/tenant/agencies/{id}/team-members": {
+      "n": 253,
+      "errors": 6,
+      "error_rate": 0.024,
+      "p50": 518,
+      "p95": 787,
+      "p99": 867,
+      "max": 1223,
+      "cold": 0
+    },
+    "GET /api/mentions/members": {
+      "n": 127,
+      "errors": 5,
+      "error_rate": 0.039,
+      "p50": 417,
+      "p95": 607,
+      "p99": 632,
+      "max": 663,
+      "cold": 0
+    },
+    "GET /api/crm/clients": {
+      "n": 178,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 578,
+      "p95": 786,
+      "p99": 817,
+      "max": 998,
+      "cold": 0
+    },
+    "POST /api/projects": {
+      "n": 172,
+      "errors": 32,
+      "error_rate": 0.186,
+      "p50": 503,
+      "p95": 872,
+      "p99": 978,
+      "max": 1029,
+      "cold": 0
+    },
+    "POST /api/projects/{id}/members": {
+      "n": 356,
+      "errors": 45,
+      "error_rate": 0.126,
+      "p50": 463,
+      "p95": 647,
+      "p99": 753,
+      "max": 1783,
+      "cold": 0
+    },
+    "POST /api/tasks": {
+      "n": 79,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 568,
+      "p95": 917,
+      "p99": 969,
+      "max": 994,
+      "cold": 0
+    },
+    "PUT /api/tenant/agencies/{id}/team-members/{id}/permission-overrides": {
+      "n": 358,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 470,
+      "p95": 790,
+      "p99": 930,
+      "max": 1012,
+      "cold": 0
+    },
+    "GET /api/projects": {
+      "n": 67,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 449,
+      "p95": 642,
+      "p99": 732,
+      "max": 757,
+      "cold": 0
+    },
+    "POST /api/content": {
+      "n": 40,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 552,
+      "p95": 756,
+      "p99": 823,
+      "max": 823,
+      "cold": 0
+    },
+    "POST /api/tasks/{id}/comments": {
+      "n": 47,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 573,
+      "p95": 815,
+      "p99": 944,
+      "max": 944,
+      "cold": 0
+    },
+    "POST /api/tasks/{id}/status": {
+      "n": 14,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 448,
+      "p95": 661,
+      "p99": 673,
+      "max": 673,
+      "cold": 0
+    },
+    "POST /api/tasks/{id}/submit-review": {
+      "n": 25,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 505,
+      "p95": 720,
+      "p99": 756,
+      "max": 756,
+      "cold": 0
+    },
+    "POST /api/tasks/{id}/review/decision": {
+      "n": 25,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 493,
+      "p95": 633,
+      "p99": 656,
+      "max": 656,
+      "cold": 0
+    },
+    "POST /api/tasks/{id}/complete": {
+      "n": 25,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 445,
+      "p95": 623,
+      "p99": 654,
+      "max": 654,
+      "cold": 0
+    },
+    "runner permission": {
+      "n": 44,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 0,
+      "p95": 0,
+      "p99": 0,
+      "max": 0,
+      "cold": 0
+    },
+    "POST /api/content/{id}/submit-review": {
+      "n": 14,
+      "errors": 14,
+      "error_rate": 1.0,
+      "p50": 429,
+      "p95": 588,
+      "p99": 637,
+      "max": 637,
+      "cold": 0
+    },
+    "GET /api/content/approvals/queue": {
+      "n": 36,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 435,
+      "p95": 610,
+      "p99": 624,
+      "max": 624,
+      "cold": 0
+    },
+    "GET /api/tasks": {
+      "n": 57,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 461,
+      "p95": 662,
+      "p99": 677,
+      "max": 16440,
+      "cold": 0
+    },
+    "POST /api/finance/invoices": {
+      "n": 37,
+      "errors": 2,
+      "error_rate": 0.054,
+      "p50": 565,
+      "p95": 778,
+      "p99": 818,
+      "max": 818,
+      "cold": 0
+    },
+    "POST /api/finance/invoices/{id}/send": {
+      "n": 10,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 527,
+      "p95": 792,
+      "p99": 792,
+      "max": 792,
+      "cold": 0
+    },
+    "POST /api/finance/payments": {
+      "n": 10,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 615,
+      "p95": 739,
+      "p99": 739,
+      "max": 739,
+      "cold": 0
+    },
+    "POST /api/finance/expenses": {
+      "n": 12,
+      "errors": 2,
+      "error_rate": 0.167,
+      "p50": 574,
+      "p95": 654,
+      "p99": 659,
+      "max": 659,
+      "cold": 0
+    },
+    "POST /api/timetracking/entries": {
+      "n": 21,
+      "errors": 3,
+      "error_rate": 0.143,
+      "p50": 688,
+      "p95": 916,
+      "p99": 940,
+      "max": 940,
+      "cold": 0
+    },
+    "POST /api/crm/leads": {
+      "n": 43,
+      "errors": 9,
+      "error_rate": 0.209,
+      "p50": 491,
+      "p95": 649,
+      "p99": 730,
+      "max": 730,
+      "cold": 0
+    },
+    "GET /api/content/kanban": {
+      "n": 16,
+      "errors": 3,
+      "error_rate": 0.188,
+      "p50": 430,
+      "p95": 669,
+      "p99": 790,
+      "max": 790,
+      "cold": 0
+    },
+    "GET /api/reports/monthly": {
+      "n": 3,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 602,
+      "p95": 669,
+      "p99": 669,
+      "max": 669,
+      "cold": 0
+    },
+    "GET /api/crm/clients/{id}": {
+      "n": 186,
+      "errors": 41,
+      "error_rate": 0.22,
+      "p50": 457,
+      "p95": 637,
+      "p99": 713,
+      "max": 729,
+      "cold": 0
+    },
+    "GET /api/timetracking/entries": {
+      "n": 5,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 469,
+      "p95": 625,
+      "p99": 625,
+      "max": 625,
+      "cold": 0
+    },
+    "GET /api/crm/client-portal/me": {
+      "n": 63,
+      "errors": 6,
+      "error_rate": 0.095,
+      "p50": 491,
+      "p95": 732,
+      "p99": 747,
+      "max": 764,
+      "cold": 0
+    },
+    "GET /api/crm/client-portal/requests": {
+      "n": 40,
+      "errors": 11,
+      "error_rate": 0.275,
+      "p50": 517,
+      "p95": 642,
+      "p99": 734,
+      "max": 734,
+      "cold": 0
+    },
+    "GET /api/crm/client-portal/approvals": {
+      "n": 47,
+      "errors": 11,
+      "error_rate": 0.234,
+      "p50": 487,
+      "p95": 640,
+      "p99": 17326,
+      "max": 17326,
+      "cold": 0
+    },
+    "GET /api/crm/client-portal/tasks": {
+      "n": 33,
+      "errors": 4,
+      "error_rate": 0.121,
+      "p50": 455,
+      "p95": 623,
+      "p99": 17708,
+      "max": 17708,
+      "cold": 0
+    },
+    "GET /api/finance/portal/invoices": {
+      "n": 33,
+      "errors": 6,
+      "error_rate": 0.182,
+      "p50": 474,
+      "p95": 662,
+      "p99": 736,
+      "max": 736,
+      "cold": 0
+    },
+    "GET /api/subscriptions/me": {
+      "n": 34,
+      "errors": 4,
+      "error_rate": 0.118,
+      "p50": 418,
+      "p95": 561,
+      "p99": 579,
+      "max": 579,
+      "cold": 0
+    },
+    "GET /api/subscriptions/my-overview": {
+      "n": 34,
+      "errors": 4,
+      "error_rate": 0.118,
+      "p50": 490,
+      "p95": 639,
+      "p99": 667,
+      "max": 667,
+      "cold": 0
+    },
+    "GET /api/subscriptions/my-usage": {
+      "n": 34,
+      "errors": 4,
+      "error_rate": 0.118,
+      "p50": 456,
+      "p95": 612,
+      "p99": 757,
+      "max": 757,
+      "cold": 0
+    },
+    "GET /api/subscriptions/my-seats": {
+      "n": 34,
+      "errors": 4,
+      "error_rate": 0.118,
+      "p50": 412,
+      "p95": 568,
+      "p99": 595,
+      "max": 595,
+      "cold": 0
+    },
+    "GET /api/subscriptions/plans": {
+      "n": 34,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 448,
+      "p95": 644,
+      "p99": 704,
+      "max": 704,
+      "cold": 0
+    },
+    "GET /api/subscriptions/my-modules": {
+      "n": 34,
+      "errors": 4,
+      "error_rate": 0.118,
+      "p50": 456,
+      "p95": 602,
+      "p99": 651,
+      "max": 651,
+      "cold": 0
+    },
+    "GET /api/identity/profile": {
+      "n": 48,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 556,
+      "p95": 800,
+      "p99": 834,
+      "max": 834,
+      "cold": 0
+    },
+    "GET /api/identity/profile/settings": {
+      "n": 68,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 415,
+      "p95": 561,
+      "p99": 572,
+      "max": 683,
+      "cold": 0
+    },
+    "PUT /api/identity/profile/settings": {
+      "n": 68,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 438,
+      "p95": 622,
+      "p99": 643,
+      "max": 651,
+      "cold": 0
+    },
+    "GET /api/notifications": {
+      "n": 31,
+      "errors": 4,
+      "error_rate": 0.129,
+      "p50": 573,
+      "p95": 739,
+      "p99": 851,
+      "max": 851,
+      "cold": 0
+    },
+    "GET /api/notifications/unread-count": {
+      "n": 31,
+      "errors": 4,
+      "error_rate": 0.129,
+      "p50": 422,
+      "p95": 550,
+      "p99": 603,
+      "max": 603,
+      "cold": 0
+    },
+    "GET /api/hr/employees": {
+      "n": 87,
+      "errors": 19,
+      "error_rate": 0.218,
+      "p50": 476,
+      "p95": 613,
+      "p99": 636,
+      "max": 645,
+      "cold": 0
+    },
+    "GET /api/hr/settings": {
+      "n": 33,
+      "errors": 3,
+      "error_rate": 0.091,
+      "p50": 496,
+      "p95": 651,
+      "p99": 685,
+      "max": 685,
+      "cold": 0
+    },
+    "GET /api/hr/leaves": {
+      "n": 33,
+      "errors": 3,
+      "error_rate": 0.091,
+      "p50": 454,
+      "p95": 586,
+      "p99": 695,
+      "max": 695,
+      "cold": 0
+    },
+    "GET /api/hr/attendance": {
+      "n": 33,
+      "errors": 3,
+      "error_rate": 0.091,
+      "p50": 447,
+      "p95": 607,
+      "p99": 668,
+      "max": 668,
+      "cold": 0
+    },
+    "GET /api/tenant/agencies/None/team-members": {
+      "n": 5,
+      "errors": 5,
+      "error_rate": 1.0,
+      "p50": 331,
+      "p95": 338,
+      "p99": 338,
+      "max": 338,
+      "cold": 0
+    },
+    "GET /api/crm/client-portal/access": {
+      "n": 29,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 578,
+      "p95": 764,
+      "p99": 954,
+      "max": 954,
+      "cold": 0
+    },
+    "POST /api/notifications/{id}/read": {
+      "n": 27,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 465,
+      "p95": 651,
+      "p99": 696,
+      "max": 696,
+      "cold": 0
+    },
+    "GET /api/crm/client-portal/requests/{id}": {
+      "n": 22,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 503,
+      "p95": 661,
+      "p99": 664,
+      "max": 664,
+      "cold": 0
+    },
+    "POST /api/crm/client-portal/requests/{id}/comments": {
+      "n": 28,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 533,
+      "p95": 739,
+      "p99": 764,
+      "max": 764,
+      "cold": 0
+    },
+    "GET /api/finance/invoices": {
+      "n": 3,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 446,
+      "p95": 524,
+      "p99": 524,
+      "max": 524,
+      "cold": 0
+    },
+    "POST /api/crm/client-portal/access/{id}/enable": {
+      "n": 14,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 485,
+      "p95": 640,
+      "p99": 656,
+      "max": 656,
+      "cold": 0
+    },
+    "PUT /api/crm/client-portal/access/{id}/permissions": {
+      "n": 21,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 468,
+      "p95": 588,
+      "p99": 629,
+      "max": 629,
+      "cold": 0
+    },
+    "POST /api/crm/client-portal/approvals": {
+      "n": 7,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 518,
+      "p95": 619,
+      "p99": 619,
+      "max": 619,
+      "cold": 0
+    },
+    "POST /api/crm/client-portal/approvals/{id}/decision": {
+      "n": 7,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 485,
+      "p95": 16979,
+      "p99": 16979,
+      "max": 16979,
+      "cold": 0
+    },
+    "POST /api/crm/client-portal/requests": {
+      "n": 7,
+      "errors": 1,
+      "error_rate": 0.143,
+      "p50": 439,
+      "p95": 685,
+      "p99": 685,
+      "max": 685,
+      "cold": 0
+    },
+    "POST /api/crm/client-portal/access/{id}/disable": {
+      "n": 7,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 472,
+      "p95": 536,
+      "p99": 536,
+      "max": 536,
+      "cold": 0
+    },
+    "GET /api/identity/signup-policy": {
+      "n": 1,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 352,
+      "p95": 352,
+      "p99": 352,
+      "max": 352,
+      "cold": 0
+    },
+    "POST /api/identity/auth/register/owner": {
+      "n": 1,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 808,
+      "p95": 808,
+      "p99": 808,
+      "max": 808,
+      "cold": 0
+    },
+    "POST /api/tenant/agencies": {
+      "n": 1,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 1885,
+      "p95": 1885,
+      "p99": 1885,
+      "max": 1885,
+      "cold": 0
+    },
+    "POST /api/tenant/agencies/{id}/invitations/team-member": {
+      "n": 1,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 486,
+      "p95": 486,
+      "p99": 486,
+      "max": 486,
+      "cold": 0
+    }
+  },
+  "previous": {
+    "POST /api/identity/auth/login": {
+      "n": 101,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 680,
+      "p95": 909,
+      "p99": 1012,
+      "max": 1099,
+      "cold": 0
+    },
+    "GET /api/identity/context": {
+      "n": 101,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 484,
+      "p95": 662,
+      "p99": 1034,
+      "max": 1336,
+      "cold": 0
+    },
+    "GET /api/mentions/members": {
+      "n": 153,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 486,
+      "p95": 577,
+      "p99": 657,
+      "max": 914,
+      "cold": 0
+    },
+    "GET /api/crm/clients": {
+      "n": 36,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 736,
+      "p95": 884,
+      "p99": 1436,
+      "max": 1436,
+      "cold": 0
+    },
+    "POST /api/crm/leads": {
+      "n": 49,
+      "errors": 4,
+      "error_rate": 0.082,
+      "p50": 497,
+      "p95": 620,
+      "p99": 679,
+      "max": 679,
+      "cold": 0
+    },
+    "GET /api/tasks": {
+      "n": 48,
+      "errors": 2,
+      "error_rate": 0.042,
+      "p50": 515,
+      "p95": 1113,
+      "p99": 1143,
+      "max": 1143,
+      "cold": 0
+    },
+    "POST /api/finance/invoices": {
+      "n": 18,
+      "errors": 16,
+      "error_rate": 0.889,
+      "p50": 507,
+      "p95": 666,
+      "p99": 709,
+      "max": 709,
+      "cold": 0
+    },
+    "POST /api/projects": {
+      "n": 30,
+      "errors": 5,
+      "error_rate": 0.167,
+      "p50": 552,
+      "p95": 849,
+      "p99": 853,
+      "max": 853,
+      "cold": 0
+    },
+    "GET /api/dashboard/owner": {
+      "n": 16,
+      "errors": 1,
+      "error_rate": 0.062,
+      "p50": 661,
+      "p95": 1213,
+      "p99": 1221,
+      "max": 1221,
+      "cold": 0
+    },
+    "POST /api/tasks": {
+      "n": 42,
+      "errors": 2,
+      "error_rate": 0.048,
+      "p50": 537,
+      "p95": 624,
+      "p99": 1224,
+      "max": 1224,
+      "cold": 0
+    },
+    "GET /api/projects": {
+      "n": 33,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 525,
+      "p95": 623,
+      "p99": 901,
+      "max": 901,
+      "cold": 0
+    },
+    "GET /api/finance/invoices": {
+      "n": 14,
+      "errors": 2,
+      "error_rate": 0.143,
+      "p50": 510,
+      "p95": 594,
+      "p99": 706,
+      "max": 706,
+      "cold": 0
+    },
+    "GET /api/content/approvals/queue": {
+      "n": 25,
+      "errors": 1,
+      "error_rate": 0.04,
+      "p50": 512,
+      "p95": 787,
+      "p99": 1222,
+      "max": 1222,
+      "cold": 0
+    },
+    "GET /api/timetracking/entries": {
+      "n": 21,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 557,
+      "p95": 600,
+      "p99": 601,
+      "max": 601,
+      "cold": 0
+    },
+    "POST /api/tasks/{id}/status": {
+      "n": 44,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 512,
+      "p95": 603,
+      "p99": 848,
+      "max": 848,
+      "cold": 0
+    },
+    "POST /api/tasks/{id}/comments": {
+      "n": 15,
+      "errors": 15,
+      "error_rate": 1.0,
+      "p50": 522,
+      "p95": 539,
+      "p99": 550,
+      "max": 550,
+      "cold": 0
+    },
+    "GET /api/reports/monthly": {
+      "n": 3,
+      "errors": 1,
+      "error_rate": 0.333,
+      "p50": 501,
+      "p95": 633,
+      "p99": 633,
+      "max": 633,
+      "cold": 0
+    },
+    "POST /api/projects/{id}/members": {
+      "n": 43,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 520,
+      "p95": 568,
+      "p99": 652,
+      "max": 652,
+      "cold": 0
+    },
+    "GET /api/content/kanban": {
+      "n": 23,
+      "errors": 2,
+      "error_rate": 0.087,
+      "p50": 612,
+      "p95": 751,
+      "p99": 780,
+      "max": 780,
+      "cold": 0
+    },
+    "POST /api/content": {
+      "n": 13,
+      "errors": 13,
+      "error_rate": 1.0,
+      "p50": 556,
+      "p95": 603,
+      "p99": 640,
+      "max": 640,
+      "cold": 0
+    },
+    "POST /api/timetracking/entries": {
+      "n": 36,
+      "errors": 10,
+      "error_rate": 0.278,
+      "p50": 510,
+      "p95": 591,
+      "p99": 810,
+      "max": 810,
+      "cold": 0
+    },
+    "POST /api/tasks/{id}/submit-review": {
+      "n": 25,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 534,
+      "p95": 591,
+      "p99": 594,
+      "max": 594,
+      "cold": 0
+    },
+    "POST /api/tasks/{id}/review/decision": {
+      "n": 19,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 524,
+      "p95": 577,
+      "p99": 589,
+      "max": 589,
+      "cold": 0
+    },
+    "POST /api/tasks/{id}/complete": {
+      "n": 19,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 509,
+      "p95": 574,
+      "p99": 587,
+      "max": 587,
+      "cold": 0
+    },
+    "GET /api/crm/leads": {
+      "n": 6,
+      "errors": 2,
+      "error_rate": 0.333,
+      "p50": 508,
+      "p95": 557,
+      "p99": 557,
+      "max": 557,
+      "cold": 0
+    },
+    "POST /api/crm/leads/{id}/stage": {
+      "n": 16,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 463,
+      "p95": 575,
+      "p99": 652,
+      "max": 652,
+      "cold": 0
+    },
+    "POST /api/identity/auth/register/owner": {
+      "n": 2,
+      "errors": 2,
+      "error_rate": 1.0,
+      "p50": 407,
+      "p95": 424,
+      "p99": 424,
+      "max": 424,
+      "cold": 0
+    },
+    "GET /api/crm/client-portal/me": {
+      "n": 6,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 441,
+      "p95": 669,
+      "p99": 669,
+      "max": 669,
+      "cold": 0
+    },
+    "POST /api/crm/client-portal/access/{id}/enable": {
+      "n": 2,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 547,
+      "p95": 733,
+      "p99": 733,
+      "max": 733,
+      "cold": 0
+    },
+    "PUT /api/crm/client-portal/access/{id}/permissions": {
+      "n": 4,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 452,
+      "p95": 613,
+      "p99": 613,
+      "max": 613,
+      "cold": 0
+    },
+    "POST /api/crm/client-portal/approvals": {
+      "n": 2,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 626,
+      "p95": 703,
+      "p99": 703,
+      "max": 703,
+      "cold": 0
+    },
+    "GET /api/crm/client-portal/approvals": {
+      "n": 4,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 445,
+      "p95": 621,
+      "p99": 621,
+      "max": 621,
+      "cold": 0
+    },
+    "POST /api/crm/client-portal/approvals/{id}/decision": {
+      "n": 2,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 546,
+      "p95": 678,
+      "p99": 678,
+      "max": 678,
+      "cold": 0
+    },
+    "POST /api/crm/client-portal/requests": {
+      "n": 2,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 440,
+      "p95": 668,
+      "p99": 668,
+      "max": 668,
+      "cold": 0
+    },
+    "POST /api/crm/client-portal/requests/{id}/comments": {
+      "n": 4,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 592,
+      "p95": 695,
+      "p99": 695,
+      "max": 695,
+      "cold": 0
+    },
+    "GET /api/crm/client-portal/requests/{id}": {
+      "n": 2,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 433,
+      "p95": 583,
+      "p99": 583,
+      "max": 583,
+      "cold": 0
+    },
+    "POST /api/crm/client-portal/access/{id}/disable": {
+      "n": 2,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 463,
+      "p95": 568,
+      "p99": 568,
+      "max": 568,
+      "cold": 0
+    },
+    "GET /api/crm/client-portal/requests": {
+      "n": 2,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 424,
+      "p95": 433,
+      "p99": 433,
+      "max": 433,
+      "cold": 0
+    }
+  },
+  "deltas": {
+    "POST /api/identity/auth/login": 0.88,
+    "GET /api/identity/context": 0.89,
+    "GET /api/mentions/members": 1.05,
+    "GET /api/crm/clients": 0.89,
+    "POST /api/projects": 1.03,
+    "POST /api/projects/{id}/members": 1.14,
+    "POST /api/tasks": 1.47,
+    "GET /api/projects": 1.03,
+    "POST /api/content": 1.25,
+    "POST /api/tasks/{id}/comments": 1.51,
+    "POST /api/tasks/{id}/status": 1.1,
+    "POST /api/tasks/{id}/submit-review": 1.22,
+    "POST /api/tasks/{id}/review/decision": 1.1,
+    "POST /api/tasks/{id}/complete": 1.09,
+    "GET /api/content/approvals/queue": 0.78,
+    "GET /api/tasks": 0.59,
+    "POST /api/finance/invoices": 1.17,
+    "POST /api/timetracking/entries": 1.55,
+    "POST /api/crm/leads": 1.05,
+    "GET /api/content/kanban": 0.89,
+    "GET /api/reports/monthly": 1.06,
+    "GET /api/timetracking/entries": 1.04,
+    "GET /api/crm/client-portal/me": 1.09,
+    "GET /api/crm/client-portal/requests": 1.48,
+    "GET /api/crm/client-portal/approvals": 1.03,
+    "GET /api/crm/client-portal/requests/{id}": 1.13,
+    "POST /api/crm/client-portal/requests/{id}/comments": 1.06,
+    "GET /api/finance/invoices": 0.88,
+    "POST /api/crm/client-portal/access/{id}/enable": 0.87,
+    "PUT /api/crm/client-portal/access/{id}/permissions": 0.96,
+    "POST /api/crm/client-portal/approvals": 0.88,
+    "POST /api/crm/client-portal/approvals/{id}/decision": 25.04,
+    "POST /api/crm/client-portal/requests": 1.03,
+    "POST /api/crm/client-portal/access/{id}/disable": 0.94,
+    "POST /api/identity/auth/register/owner": 1.91
+  },
+  "top10_slowest": [
+    {
+      "endpoint": "POST /api/crm/client-portal/approvals/{id}/decision",
+      "n": 7,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 485,
+      "p95": 16979,
+      "p99": 16979,
+      "max": 16979,
+      "cold": 0
+    },
+    {
+      "endpoint": "POST /api/tasks",
+      "n": 79,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 568,
+      "p95": 917,
+      "p99": 969,
+      "max": 994,
+      "cold": 0
+    },
+    {
+      "endpoint": "POST /api/timetracking/entries",
+      "n": 21,
+      "errors": 3,
+      "error_rate": 0.143,
+      "p50": 688,
+      "p95": 916,
+      "p99": 940,
+      "max": 940,
+      "cold": 0
+    },
+    {
+      "endpoint": "POST /api/projects",
+      "n": 172,
+      "errors": 32,
+      "error_rate": 0.186,
+      "p50": 503,
+      "p95": 872,
+      "p99": 978,
+      "max": 1029,
+      "cold": 0
+    },
+    {
+      "endpoint": "POST /api/tasks/{id}/comments",
+      "n": 47,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 573,
+      "p95": 815,
+      "p99": 944,
+      "max": 944,
+      "cold": 0
+    },
+    {
+      "endpoint": "GET /api/identity/profile",
+      "n": 48,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 556,
+      "p95": 800,
+      "p99": 834,
+      "max": 834,
+      "cold": 0
+    },
+    {
+      "endpoint": "POST /api/identity/auth/login",
+      "n": 550,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 606,
+      "p95": 798,
+      "p99": 942,
+      "max": 17322,
+      "cold": 0
+    },
+    {
+      "endpoint": "POST /api/finance/invoices/{id}/send",
+      "n": 10,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 527,
+      "p95": 792,
+      "p99": 792,
+      "max": 792,
+      "cold": 0
+    },
+    {
+      "endpoint": "PUT /api/tenant/agencies/{id}/team-members/{id}/permission-overrides",
+      "n": 358,
+      "errors": 0,
+      "error_rate": 0.0,
+      "p50": 470,
+      "p95": 790,
+      "p99": 930,
+      "max": 1012,
+      "cold": 0
+    },
+    {
+      "endpoint": "GET /api/tenant/agencies/{id}/team-members",
+      "n": 253,
+      "errors": 6,
+      "error_rate": 0.024,
+      "p50": 518,
+      "p95": 787,
+      "p99": 867,
+      "max": 1223,
+      "cold": 0
+    }
+  ],
+  "new_errors": {
+    "POST /api/projects/{id}/members | 403 | FORBIDDEN": {
+      "count": 45,
+      "sample": "{\"error\":\"FORBIDDEN\",\"message\":\"Your role does not allow this action.\",\"permission\":\"projects.update\"}"
+    },
+    "POST /api/content/{id}/submit-review | 403 | FORBIDDEN": {
+      "count": 14,
+      "sample": "{\"error\":\"FORBIDDEN\",\"message\":\"Your role does not allow this action.\",\"permission\":\"content.publish\"}"
+    },
+    "POST /api/timetracking/entries | 400 | Bad Request": {
+      "count": 3,
+      "sample": "{\"type\":\"https://httpstatuses.io/400\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"The total hours for one day cannot exceed 24.\",\"message\":\"The total hours for one day cannot exceed 24.\",\"instance\":{\"Value\":\"/api/timetracking/entries\",\"Has"
+    },
+    "POST /api/projects | 404 | Client not found in this agency.": {
+      "count": 6,
+      "sample": "{\"error\":\"Client not found in this agency.\"}"
+    },
+    "GET /api/crm/clients/{id} | 404 | Not Found": {
+      "count": 9,
+      "sample": "{\"type\":\"https://tools.ietf.org/html/rfc9110#section-15.5.5\",\"title\":\"Not Found\",\"status\":404,\"traceId\":\"00-6092b29f362c88a32995be0396be89de-8817e18572796738-00\"}"
+    },
+    "POST /api/projects | 400 | Bad Request": {
+      "count": 6,
+      "sample": "{\"type\":\"https://httpstatuses.io/400\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"ClientAccountId does not exist in this agency.\",\"message\":\"ClientAccountId does not exist in this agency.\",\"instance\":{\"Value\":\"/api/projects\",\"HasValue\":tru"
+    },
+    "GET /api/crm/clients/{id} | 403 | FORBIDDEN": {
+      "count": 32,
+      "sample": "{\"error\":\"FORBIDDEN\",\"permissions\":[\"clients.view\"]}"
+    },
+    "POST /api/finance/invoices | 404 | Not Found": {
+      "count": 1,
+      "sample": "{\"type\":\"https://tools.ietf.org/html/rfc9110#section-15.5.5\",\"title\":\"Not Found\",\"status\":404,\"traceId\":\"00-e33b9dabc71aa650e7048bce6469b979-fbe348c2b2925a1f-00\"}"
+    },
+    "GET /api/crm/client-portal/me | 400 | MISSING_AGENCY_CONTEXT": {
+      "count": 6,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\",\"message\":\"Header \\u0027X-Agency-Id\\u0027 is required for licensed endpoints.\"}"
+    },
+    "GET /api/crm/client-portal/requests | 400 | MISSING_AGENCY_CONTEXT": {
+      "count": 4,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\",\"message\":\"Header \\u0027X-Agency-Id\\u0027 is required for licensed endpoints.\"}"
+    },
+    "GET /api/crm/client-portal/approvals | 400 | MISSING_AGENCY_CONTEXT": {
+      "count": 4,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\",\"message\":\"Header \\u0027X-Agency-Id\\u0027 is required for licensed endpoints.\"}"
+    },
+    "GET /api/crm/client-portal/tasks | 400 | MISSING_AGENCY_CONTEXT": {
+      "count": 4,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\",\"message\":\"Header \\u0027X-Agency-Id\\u0027 is required for licensed endpoints.\"}"
+    },
+    "GET /api/finance/portal/invoices | 400 | MISSING_AGENCY_CONTEXT": {
+      "count": 4,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\"}"
+    },
+    "GET /api/subscriptions/me | 400 | MISSING_AGENCY_CONTEXT": {
+      "count": 4,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\"}"
+    },
+    "GET /api/subscriptions/my-overview | 400 | MISSING_AGENCY_CONTEXT": {
+      "count": 4,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\"}"
+    },
+    "GET /api/subscriptions/my-usage | 400 | MISSING_AGENCY_CONTEXT": {
+      "count": 4,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\"}"
+    },
+    "GET /api/subscriptions/my-seats | 400 | MISSING_AGENCY_CONTEXT": {
+      "count": 4,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\"}"
+    },
+    "GET /api/subscriptions/my-modules | 400 | MISSING_AGENCY_CONTEXT": {
+      "count": 4,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\"}"
+    },
+    "GET /api/notifications | 400 | MISSING_AGENCY_CONTEXT": {
+      "count": 4,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\"}"
+    },
+    "GET /api/notifications/unread-count | 400 | MISSING_AGENCY_CONTEXT": {
+      "count": 4,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\"}"
+    },
+    "GET /api/hr/employees | 400 | MISSING_AGENCY_CONTEXT": {
+      "count": 3,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\",\"message\":\"Header \\u0027X-Agency-Id\\u0027 is required for licensed endpoints.\"}"
+    },
+    "GET /api/hr/settings | 400 | MISSING_AGENCY_CONTEXT": {
+      "count": 3,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\",\"message\":\"Header \\u0027X-Agency-Id\\u0027 is required for licensed endpoints.\"}"
+    },
+    "GET /api/hr/leaves | 400 | MISSING_AGENCY_CONTEXT": {
+      "count": 3,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\",\"message\":\"Header \\u0027X-Agency-Id\\u0027 is required for licensed endpoints.\"}"
+    },
+    "GET /api/hr/attendance | 400 | MISSING_AGENCY_CONTEXT": {
+      "count": 3,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\",\"message\":\"Header \\u0027X-Agency-Id\\u0027 is required for licensed endpoints.\"}"
+    },
+    "GET /api/tenant/agencies/None/team-members | 404 | ": {
+      "count": 5,
+      "sample": ""
+    },
+    "GET /api/mentions/members | 400 | MISSING_AGENCY_CONTEXT": {
+      "count": 5,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\"}"
+    },
+    "POST /api/finance/expenses | 409 | Project is required. An expense must belong to a project of a client.": {
+      "count": 2,
+      "sample": "{\"error\":\"Project is required. An expense must belong to a project of a client.\"}"
+    },
+    "POST /api/finance/invoices | 400 | Bad Request": {
+      "count": 1,
+      "sample": "{\"type\":\"https://httpstatuses.io/400\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"ClientAccountId does not exist in this agency.\",\"message\":\"ClientAccountId does not exist in this agency.\",\"instance\":{\"Value\":\"/api/finance/invoices\",\"HasVa"
+    },
+    "GET /api/finance/portal/invoices | 403 | FORBIDDEN": {
+      "count": 2,
+      "sample": "{\"error\":\"FORBIDDEN\",\"message\":\"Invoice access is not enabled for your portal account.\"}"
+    },
+    "GET /api/tenant/agencies/{id}/team-members | 403 | FORBIDDEN": {
+      "count": 6,
+      "sample": "{\"error\":\"FORBIDDEN\",\"message\":\"Your role does not allow this action.\",\"permission\":\"members.view\"}"
+    },
+    "GET /api/hr/employees | 403 | FORBIDDEN": {
+      "count": 16,
+      "sample": "{\"error\":\"FORBIDDEN\",\"message\":\"Your role does not allow this action.\",\"permission\":\"hr.view\",\"permissions\":[\"hr.view\",\"hr.manage\"]}"
+    },
+    "GET /api/crm/client-portal/approvals | 403 | Forbidden": {
+      "count": 7,
+      "sample": "{\"type\":\"https://httpstatuses.io/403\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"Your portal access is not active.\",\"message\":\"Your portal access is not active.\",\"instance\":{\"Value\":\"/api/crm/client-portal/approvals\",\"HasValue\":true}}"
+    },
+    "GET /api/crm/client-portal/requests | 403 | Forbidden": {
+      "count": 7,
+      "sample": "{\"type\":\"https://httpstatuses.io/403\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"Your portal access is not active.\",\"message\":\"Your portal access is not active.\",\"instance\":{\"Value\":\"/api/crm/client-portal/requests\",\"HasValue\":true}}"
+    },
+    "POST /api/crm/client-portal/requests | 404 | CLIENT_NOT_FOUND": {
+      "count": 1,
+      "sample": "{\"error\":\"CLIENT_NOT_FOUND\"}"
+    }
+  },
+  "alerts": [
+    "new error: POST /api/projects/{id}/members | 403 | FORBIDDEN (x45)",
+    "new error: POST /api/content/{id}/submit-review | 403 | FORBIDDEN (x14)",
+    "new error: POST /api/timetracking/entries | 400 | Bad Request (x3)",
+    "new error: POST /api/projects | 404 | Client not found in this agency. (x6)",
+    "new error: GET /api/crm/clients/{id} | 404 | Not Found (x9)",
+    "new error: POST /api/projects | 400 | Bad Request (x6)",
+    "new error: GET /api/crm/clients/{id} | 403 | FORBIDDEN (x32)",
+    "new error: POST /api/finance/invoices | 404 | Not Found (x1)",
+    "new error: GET /api/crm/client-portal/me | 400 | MISSING_AGENCY_CONTEXT (x6)",
+    "new error: GET /api/crm/client-portal/requests | 400 | MISSING_AGENCY_CONTEXT (x4)",
+    "new error: GET /api/crm/client-portal/approvals | 400 | MISSING_AGENCY_CONTEXT (x4)",
+    "new error: GET /api/crm/client-portal/tasks | 400 | MISSING_AGENCY_CONTEXT (x4)",
+    "new error: GET /api/finance/portal/invoices | 400 | MISSING_AGENCY_CONTEXT (x4)",
+    "new error: GET /api/subscriptions/me | 400 | MISSING_AGENCY_CONTEXT (x4)",
+    "new error: GET /api/subscriptions/my-overview | 400 | MISSING_AGENCY_CONTEXT (x4)",
+    "new error: GET /api/subscriptions/my-usage | 400 | MISSING_AGENCY_CONTEXT (x4)",
+    "new error: GET /api/subscriptions/my-seats | 400 | MISSING_AGENCY_CONTEXT (x4)",
+    "new error: GET /api/subscriptions/my-modules | 400 | MISSING_AGENCY_CONTEXT (x4)",
+    "new error: GET /api/notifications | 400 | MISSING_AGENCY_CONTEXT (x4)",
+    "new error: GET /api/notifications/unread-count | 400 | MISSING_AGENCY_CONTEXT (x4)",
+    "new error: GET /api/hr/employees | 400 | MISSING_AGENCY_CONTEXT (x3)",
+    "new error: GET /api/hr/settings | 400 | MISSING_AGENCY_CONTEXT (x3)",
+    "new error: GET /api/hr/leaves | 400 | MISSING_AGENCY_CONTEXT (x3)",
+    "new error: GET /api/hr/attendance | 400 | MISSING_AGENCY_CONTEXT (x3)",
+    "new error: GET /api/tenant/agencies/None/team-members | 404 |  (x5)",
+    "new error: GET /api/mentions/members | 400 | MISSING_AGENCY_CONTEXT (x5)",
+    "new error: POST /api/finance/expenses | 409 | Project is required. An expense must belong to a project of a client. (x2)",
+    "new error: POST /api/finance/invoices | 400 | Bad Request (x1)",
+    "new error: GET /api/finance/portal/invoices | 403 | FORBIDDEN (x2)",
+    "new error: GET /api/tenant/agencies/{id}/team-members | 403 | FORBIDDEN (x6)",
+    "new error: GET /api/hr/employees | 403 | FORBIDDEN (x16)",
+    "new error: GET /api/crm/client-portal/approvals | 403 | Forbidden (x7)",
+    "new error: GET /api/crm/client-portal/requests | 403 | Forbidden (x7)",
+    "new error: POST /api/crm/client-portal/requests | 404 | CLIENT_NOT_FOUND (x1)"
+  ],
+  "stories": [],
+  "findings": [
+    "client holds no read permission here, so no screen was opened as them",
+    "tenant isolation: a brand-new agency's owner read Cairo Canvas (seeded agency)'s clients"
+  ],
+  "blocked_steps": 0,
+  "modules": {
+    "billing": {
+      "requests": 204,
+      "writes": 0,
+      "errors": 20
+    },
+    "content": {
+      "requests": 106,
+      "writes": 54,
+      "errors": 17
+    },
+    "crm": {
+      "requests": 407,
+      "writes": 43,
+      "errors": 50
+    },
+    "finance": {
+      "requests": 105,
+      "writes": 69,
+      "errors": 10
+    },
+    "hr": {
+      "requests": 186,
+      "writes": 0,
+      "errors": 28
+    },
+    "identity": {
+      "requests": 1332,
+      "writes": 1,
+      "errors": 5
+    },
+    "notifications": {
+      "requests": 89,
+      "writes": 27,
+      "errors": 8
+    },
+    "other": {
+      "requests": 44,
+      "writes": 0,
+      "errors": 0
+    },
+    "portal": {
+      "requests": 325,
+      "writes": 91,
+      "errors": 33
+    },
+    "projects": {
+      "requests": 595,
+      "writes": 528,
+      "errors": 77
+    },
+    "reports": {
+      "requests": 3,
+      "writes": 0,
+      "errors": 0
+    },
+    "settings": {
+      "requests": 184,
+      "writes": 68,
+      "errors": 0
+    },
+    "taskmanagement": {
+      "requests": 272,
+      "writes": 215,
+      "errors": 0
+    },
+    "tenant": {
+      "requests": 618,
+      "writes": 360,
+      "errors": 11
+    },
+    "timetracking": {
+      "requests": 26,
+      "writes": 21,
+      "errors": 3
+    }
+  },
+  "failures": [
+    {
+      "endpoint": "POST /api/projects/{id}/members",
+      "status": 403,
+      "count": 45,
+      "sample": "{\"error\":\"FORBIDDEN\",\"message\":\"Your role does not allow this action.\",\"permission\":\"projects.update\"}"
+    },
+    {
+      "endpoint": "GET /api/crm/clients/{id}",
+      "status": 403,
+      "count": 32,
+      "sample": "{\"error\":\"FORBIDDEN\",\"permissions\":[\"clients.view\"]}"
+    },
+    {
+      "endpoint": "POST /api/projects",
+      "status": 403,
+      "count": 20,
+      "sample": "{\"error\":\"FORBIDDEN\",\"message\":\"Your role does not allow this action.\",\"permission\":\"projects.create\"}"
+    },
+    {
+      "endpoint": "GET /api/hr/employees",
+      "status": 403,
+      "count": 16,
+      "sample": "{\"error\":\"FORBIDDEN\",\"message\":\"Your role does not allow this action.\",\"permission\":\"hr.view\",\"permissions\":[\"hr.view\",\"hr.manage\"]}"
+    },
+    {
+      "endpoint": "POST /api/content/{id}/submit-review",
+      "status": 403,
+      "count": 14,
+      "sample": "{\"error\":\"FORBIDDEN\",\"message\":\"Your role does not allow this action.\",\"permission\":\"content.publish\"}"
+    },
+    {
+      "endpoint": "POST /api/crm/leads",
+      "status": 403,
+      "count": 9,
+      "sample": "{\"error\":\"FORBIDDEN\",\"permissions\":[\"leads.create\"]}"
+    },
+    {
+      "endpoint": "GET /api/crm/clients/{id}",
+      "status": 404,
+      "count": 9,
+      "sample": "{\"type\":\"https://tools.ietf.org/html/rfc9110#section-15.5.5\",\"title\":\"Not Found\",\"status\":404,\"traceId\":\"00-6092b29f362c88a32995be0396be89de-8817e18572796738-00\"}"
+    },
+    {
+      "endpoint": "GET /api/crm/client-portal/approvals",
+      "status": 403,
+      "count": 7,
+      "sample": "{\"type\":\"https://httpstatuses.io/403\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"Your portal access is not active.\",\"message\":\"Your portal access is not active.\",\"instance\":{\"Value\":\"/api/crm/client-p"
+    },
+    {
+      "endpoint": "GET /api/crm/client-portal/requests",
+      "status": 403,
+      "count": 7,
+      "sample": "{\"type\":\"https://httpstatuses.io/403\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"Your portal access is not active.\",\"message\":\"Your portal access is not active.\",\"instance\":{\"Value\":\"/api/crm/client-p"
+    },
+    {
+      "endpoint": "POST /api/projects",
+      "status": 404,
+      "count": 6,
+      "sample": "{\"error\":\"Client not found in this agency.\"}"
+    },
+    {
+      "endpoint": "POST /api/projects",
+      "status": 400,
+      "count": 6,
+      "sample": "{\"type\":\"https://httpstatuses.io/400\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"ClientAccountId does not exist in this agency.\",\"message\":\"ClientAccountId does not exist in this agency.\",\"instance\""
+    },
+    {
+      "endpoint": "GET /api/crm/client-portal/me",
+      "status": 400,
+      "count": 6,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\",\"message\":\"Header \\u0027X-Agency-Id\\u0027 is required for licensed endpoints.\"}"
+    },
+    {
+      "endpoint": "GET /api/tenant/agencies/{id}/team-members",
+      "status": 403,
+      "count": 6,
+      "sample": "{\"error\":\"FORBIDDEN\",\"message\":\"Your role does not allow this action.\",\"permission\":\"members.view\"}"
+    },
+    {
+      "endpoint": "GET /api/tenant/agencies/None/team-members",
+      "status": 404,
+      "count": 5,
+      "sample": ""
+    },
+    {
+      "endpoint": "GET /api/mentions/members",
+      "status": 400,
+      "count": 5,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\"}"
+    },
+    {
+      "endpoint": "GET /api/crm/client-portal/requests",
+      "status": 400,
+      "count": 4,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\",\"message\":\"Header \\u0027X-Agency-Id\\u0027 is required for licensed endpoints.\"}"
+    },
+    {
+      "endpoint": "GET /api/crm/client-portal/approvals",
+      "status": 400,
+      "count": 4,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\",\"message\":\"Header \\u0027X-Agency-Id\\u0027 is required for licensed endpoints.\"}"
+    },
+    {
+      "endpoint": "GET /api/crm/client-portal/tasks",
+      "status": 400,
+      "count": 4,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\",\"message\":\"Header \\u0027X-Agency-Id\\u0027 is required for licensed endpoints.\"}"
+    },
+    {
+      "endpoint": "GET /api/finance/portal/invoices",
+      "status": 400,
+      "count": 4,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\"}"
+    },
+    {
+      "endpoint": "GET /api/subscriptions/me",
+      "status": 400,
+      "count": 4,
+      "sample": "{\"error\":\"MISSING_AGENCY_CONTEXT\"}"
+    }
+  ],
+  "known_broken": [],
+  "row_counts": {},
+  "growth": {},
+  "mix": [
+    "pm: create_project",
+    "pm: create_task",
+    "am: create_content",
+    "am: create_invoice",
+    "designer: log_time",
+    "sales: create_lead",
+    "am: read"
+  ],
+  "coverage": {
+    "endpoints": 66,
+    "stories_run": 0
+  },
+  "delivery": {
+    "email": "HTTP 403",
+    "slack": null,
+    "summary": true
+  }
+}
