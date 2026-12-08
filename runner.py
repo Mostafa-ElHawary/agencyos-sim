@@ -251,6 +251,12 @@ FINDINGS: list[str] = []
 CLIENT_CHECKS: list[dict] = []
 CLIENT_404: list[dict] = []
 
+# The response headers of the last call under each label. Nothing on this host
+# identifies a worker or a build (no Set-Cookie at all, no Server header, no
+# version route, one peer address), so what we keep is the fingerprint we can
+# still compare across runs: the header set itself.
+RESP_HEADERS: dict[str, dict] = {}
+
 
 def note_finding(text: str) -> None:
     with REC.lock:
@@ -293,16 +299,18 @@ class Api:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         t0 = time.perf_counter()
-        status, body, err, ctype = 0, "", None, ""
+        status, body, err, ctype, hdrs = 0, "", None, "", {}
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 status = r.status
                 body = r.read().decode("utf-8", "replace")
                 ctype = r.headers.get("Content-Type", "") or ""
+                hdrs = dict(r.headers)
         except urllib.error.HTTPError as e:
             status = e.code
             body = e.read().decode("utf-8", "replace")
             ctype = e.headers.get("Content-Type", "") or ""
+            hdrs = dict(e.headers)
             err = f"HTTP {e.code}"
         except Exception as e:  # noqa: BLE001 - network/timeout
             err = type(e).__name__
@@ -327,6 +335,9 @@ class Api:
                 actor=actor or "", role=role or "", obj=obj or "", company=company or "",
                 agency_id=agency or "",
                 name=name or "", detail=detail or "")
+        if label:
+            with self.lock:
+                RESP_HEADERS[label] = {k: v for k, v in hdrs.items()}
         if err:
             raise SimError(f"{method} {path} -> {status} {code} {scrub(body, 160)}",
                            status=status, code=code, body=body, content_type=ctype)
@@ -1545,6 +1556,17 @@ CLIENT_RESOLUTION_SAMPLE = 8
 CLIENT_RESOLUTION_TRIES = 2
 
 
+def _identity_line() -> str:
+    """What the responses say about the worker and the build behind them."""
+    h = RESP_HEADERS.get("client_resolution") or RESP_HEADERS.get("clients") or {}
+    if not h:
+        return ""
+    cookies = "Set-Cookie present" if any(k.lower() == "set-cookie" for k in h) else "no Set-Cookie"
+    server = next((v for k, v in h.items() if k.lower() == "server"), "no Server header")
+    powered = next((v for k, v in h.items() if k.lower() == "x-powered-by"), "no X-Powered-By")
+    return f"identity: {server}, X-Powered-By {powered}, {cookies}"
+
+
 def _client_read(c: "Company", who: str, cid: str) -> dict:
     """One read of a single client, with the shape of the answer kept."""
     row = {"id": cid, "status": 0, "content_type": "", "title": ""}
@@ -1595,7 +1617,8 @@ def episode_client_resolution(c: "Company", run_start: str) -> dict:
         return out
     if empty_note:
         out["skipped"].append(empty_note)
-    for cid in todo:
+    ident = _identity_line()
+    for n, cid in enumerate(todo):
         reads = [_client_read(c, owner, cid)]
         if reads[0]["status"] != 200:
             reads.append(_client_read(c, owner, cid))
@@ -1614,7 +1637,7 @@ def episode_client_resolution(c: "Company", run_start: str) -> dict:
             "verdict": "ok" if last["status"] == 200 else "MISMATCH",
             "role": c.role_of(owner),
             "note": (f"{cid} {'pinned' if cid in pinned else 'sampled'}, reads {statuses}, "
-                     f"X-Agency-Id {c.agency}, {shape}"),
+                     f"X-Agency-Id {c.agency}, {shape}" + (f", {ident}" if n == 0 and ident else "")),
         })
         if last["status"] != 200:
             note_finding(f"{c.name}: the client list serves {cid} and every read of "
