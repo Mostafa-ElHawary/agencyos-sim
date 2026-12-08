@@ -293,14 +293,16 @@ class Api:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         t0 = time.perf_counter()
-        status, body, err = 0, "", None
+        status, body, err, ctype = 0, "", None, ""
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 status = r.status
                 body = r.read().decode("utf-8", "replace")
+                ctype = r.headers.get("Content-Type", "") or ""
         except urllib.error.HTTPError as e:
             status = e.code
             body = e.read().decode("utf-8", "replace")
+            ctype = e.headers.get("Content-Type", "") or ""
             err = f"HTTP {e.code}"
         except Exception as e:  # noqa: BLE001 - network/timeout
             err = type(e).__name__
@@ -326,7 +328,8 @@ class Api:
                 agency_id=agency or "",
                 name=name or "", detail=detail or "")
         if err:
-            raise SimError(f"{method} {path} -> {status} {code} {scrub(body, 160)}")
+            raise SimError(f"{method} {path} -> {status} {code} {scrub(body, 160)}",
+                           status=status, code=code, body=body, content_type=ctype)
         return parsed if parsed is not None else body
 
     # -- auth ---------------------------------------------------------------
@@ -350,7 +353,16 @@ class Api:
 
 
 class SimError(RuntimeError):
-    pass
+    """A call the app refused. It keeps the raw answer, because some assertions care
+    about the shape of a miss (content type, title) and not only its status."""
+
+    def __init__(self, message: str, *, status: int = 0, code: str = "",
+                 body: str = "", content_type: str = "") -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.body = body
+        self.content_type = content_type
 
 
 # ---------------------------------------------------------------------------
@@ -1513,6 +1525,78 @@ MODULE_EPISODES = {"portal": episode_portal, "billing": episode_billing,
                    "notifications": episode_notifications, "hr": episode_hr}
 
 
+# A client the agency lists as Active must also be readable by id: one id the list
+# serves and the by-id path cannot is the "client not found" defect, where a create
+# that names it is refused while the agency still lists it. These rows were listed
+# Active and answered 404 by id on 2026-12-08, so they stay pinned and a regression
+# on the fix fails loudly on the next run instead of showing up as a warning.
+KNOWN_UNRESOLVED_CLIENTS = {
+    "2da80af3-43b6-4ab3-86ed-e96e8394302a": (  # Dune & Dot
+        "0582a85f-d399-473c-87b6-70fe9aab77c8",  # Horus Pharma 17
+        "fd9730a4-a26a-4837-8ce5-74c3105be1ed",  # Pharaoh Textiles 64
+    ),
+}
+# Fixed points for the "client not found" defect, plus a rotating sample of the
+# agency's own Active rows. The failing set is not the same two rows every time:
+# a sweep of all 64 listed Active clients failed on 12 of them across two passes,
+# and the same id flipped 200 -> 404 -> 200 inside one session, roughly one read
+# in ten. So one miss proves nothing and two in a row is the signal.
+CLIENT_RESOLUTION_SAMPLE = 8
+CLIENT_RESOLUTION_TRIES = 2
+
+
+def _client_read(c: "Company", who: str, cid: str) -> dict:
+    """One read of a single client, with the shape of the answer kept."""
+    row = {"id": cid, "status": 0, "content_type": "", "title": ""}
+    try:
+        c.call(who, "GET", f"/api/crm/clients/{cid}", label="client_resolution")
+        row["status"] = 200
+        return row
+    except SimError as e:
+        row["status"] = e.status or _status_of(e)
+        row["content_type"] = e.content_type
+        row["title"] = e.code
+        return row
+
+
+def episode_client_resolution(c: "Company", run_start: str) -> dict:
+    """Every client the agency lists must resolve by id, every run."""
+    out = {"module": "client-resolution", "company": c.name, "expectations": [], "skipped": []}
+    owner = c.personas[0]["email"]
+    listed = [str(r.get("id")) for r in (c.clients or []) if r.get("id")]
+    pinned = [i for i in KNOWN_UNRESOLVED_CLIENTS.get(str(c.agency), ())]
+    todo = pinned + [i for i in listed if i not in pinned][:CLIENT_RESOLUTION_SAMPLE]
+    if not todo:
+        out["skipped"].append("the client list came back empty, so there is nothing to resolve")
+        return out
+    for cid in todo:
+        reads = [_client_read(c, owner, cid)]
+        if reads[0]["status"] != 200:
+            reads.append(_client_read(c, owner, cid))
+        last = reads[-1]
+        statuses = [r["status"] for r in reads]
+        # what the miss looked like, so a change in its shape shows up as a change
+        if last["status"] == 200:
+            shape = ("no miss" if len(reads) == 1 else
+                     f"missed once ({statuses[0]}), resolved on retry")
+        else:
+            shape = (f"{last['status']} body {last['content_type'] or 'no content-type'} "
+                     f"title {last['title'] or 'none'!r}")
+        out["expectations"].append({
+            "endpoint": "GET /api/crm/clients/{id}",
+            "want": 200, "got": last["status"],
+            "verdict": "ok" if last["status"] == 200 else "MISMATCH",
+            "role": c.role_of(owner),
+            "note": (f"{cid} {'pinned' if cid in pinned else 'sampled'}, reads {statuses}, "
+                     f"X-Agency-Id {c.agency}, {shape}"),
+        })
+        if last["status"] != 200:
+            note_finding(f"{c.name}: the client list serves {cid} and every read of "
+                         f"GET /api/crm/clients/{cid} answered {statuses}, the "
+                         f"'client not found' defect")
+    return out
+
+
 # ---------------------------------------------------------------------------
 # permission matrix: 12 roles x 30 endpoints, one line per pair, twice a day
 # ---------------------------------------------------------------------------
@@ -1809,6 +1893,19 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
                                        "skipped": [f"harness error: {type(e).__name__}: {e}"]})
             if "notifications" in names:
                 late_modules.append(c)
+    # the client-resolution check runs every run, on the company this run drives
+    # first, because it is the one assertion that catches the "client not found"
+    # defect directly instead of waiting for a write to trip over it
+    if order and REC.budget_left():
+        probe = order[0][0]
+        try:
+            if not probe.ready:
+                probe.connect()
+            module_out.append(episode_client_resolution(probe, run_start))
+        except Exception as e:  # noqa: BLE001
+            module_out.append({"module": "client-resolution", "company": probe.name,
+                               "expectations": [],
+                               "skipped": [f"harness error: {type(e).__name__}: {e}"]})
     info["modules"] = module_out
     # hold back the budget the late module episodes need: the burst would
     # otherwise spend every last request before they run

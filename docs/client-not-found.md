@@ -24,3 +24,29 @@ One line per occurrence, read/write pairs kept together. Times are UTC.
 The second row is the pair to hand to whoever chases this: one client, the read fails and the write succeeds inside the same second, same token, same agency.
 
 Runs checked: 47782832372, 47802410775, 47887210709, 47888010620, 47899474319, 47901101391, 47906776190, 47918368235, 47929714761, 47940412011, 47950124103. Those are the artifacts still on disk; earlier occurrences on 2026-12-07 came from runs whose artifacts were pruned, and the fields above did not exist in that harness build.
+
+## 2026-12-08, build cbaec57e9: the miss is intermittent and the failing set rotates
+
+First read of this on the live server looked like two bad rows in Dune & Dot (agency `2da80af3-43b6-4ab3-86ed-e96e8394302a`): `0582a85f-d399-473c-87b6-70fe9aab77c8` (Horus Pharma 17) and `fd9730a4-a26a-4837-8ce5-74c3105be1ed` (Pharaoh Textiles 64) both listed Active, both 404 on the read, both refused by `POST /api/projects` with 400 `{"detail":"ClientAccountId does not exist in this agency."}`. That reading was wrong. The rows are fine; the read misses.
+
+Same session, one login, one bearer token (role Owner), `X-Agency-Id: 2da80af3-...` on every call, no `X-Workspace-Id`:
+
+| what | result |
+|---|---|
+| `GET /api/crm/clients/0582a85f`, six tries | 200, 200, 404, 200, 404, 200 |
+| the same call, forty tries | 4 x 404 at random positions, every call ~0.6s |
+| `GET /api/crm/clients/fd9730a4`, six tries | 200 x 6 |
+| an id that does not exist, six tries | 404 x 6 (a real miss is stable, so this is not that) |
+| `POST /api/projects` with `clientAccountId=0582a85f`, four tries | 200 x 4, four project numbers |
+| all 64 listed Active ids, two sweeps | 12 ids failed at least once |
+| retry of the failures | `07992486` 404, 404, 200; `76747b96` 200, 404, 200; `5d86b7d8` 200, 200, 404 |
+
+Per-read failure rate across these runs is roughly 10 to 19 percent. The list itself (`?page=1&pageSize=200`) always carries both rows, and a row has no agency or tenant field at all: id, companyName, industry, email, phone, website, taxId, status, accountManagerUserId, portalUserId, healthScore, tags, createdAtUtc, logoUrl, address, country, city, monthlyRevenue, annualRevenue, profitabilityMargin, projectsCount.
+
+The miss answers with `application/problem+json`, title `Not Found`, RFC9110 type; a hit answers `application/json`. No `Server`, no request id, no cache header on either, `Connection: close` both ways. The create validation flips with the same miss: at 14:45 the same `clientAccountId` got the 400, at 14:52 it got 200 four times.
+
+Same shape on the portal: one CLIENT-role token, `/api/crm/client-portal/me` 200 status Active, then identical `POST /api/crm/client-portal/requests` answering 200, 404 `{"error":"CLIENT_NOT_FOUND"}`, 200, 200. Consistent with the double client lookup in `ClientPortalService` (MustClient at :294, NameMapAsync at :317): when the two disagree the caller is told the client does not exist.
+
+Reproducer: `scripts/probe-client-resolution.py` (needs `SIM_PASSWORD`; owner and client logins; `--known` takes the pinned ids). Run it against main and against a branch build and compare the codes.
+
+Soak assertion: `episode_client_resolution` runs every run on the company that run drives. It reads the two pinned ids plus eight of the agency's listed Active ids, retries any miss once, and records a MISMATCH only on two misses in a row, because a real regression fails every read while this defect fails about one in ten. Each line carries the `X-Agency-Id` sent and the shape of a miss (content type, title), so a change in the failure's shape shows up instead of passing silently.
