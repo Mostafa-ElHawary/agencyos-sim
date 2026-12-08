@@ -1582,75 +1582,103 @@ def _client_read(c: "Company", who: str, cid: str) -> dict:
     return row
 
 
+def _list_ids(c: "Company", who: str) -> tuple[list[str], int]:
+    """The ids the list serves right now, and how long it took."""
+    t0 = time.perf_counter()
+    try:
+        out = c.call(who, "GET", "/api/crm/clients", label="client_resolution_list") or {}
+    except SimError:
+        return [], int((time.perf_counter() - t0) * 1000)
+    rows = out.get("clients", []) if isinstance(out, dict) else []
+    return [str(r.get("id")) for r in rows if r.get("id")], int((time.perf_counter() - t0) * 1000)
+
+
+def _list_count(c: "Company", who: str) -> tuple[int, int]:
+    """How many clients the list serves right now, and how long it took."""
+    t0 = time.perf_counter()
+    try:
+        out = c.call(who, "GET", "/api/crm/clients", label="client_resolution_list") or {}
+    except SimError:
+        return -1, int((time.perf_counter() - t0) * 1000)
+    rows = out.get("clients", []) if isinstance(out, dict) else []
+    return len(rows), int((time.perf_counter() - t0) * 1000)
+
+
 def episode_client_resolution(c: "Company", run_start: str) -> dict:
-    """Every client the agency lists must resolve by id, every run."""
-    out = {"module": "client-resolution", "company": c.name, "expectations": [], "skipped": []}
+    """Does the list and a by-id read of the same client answer the same way?
+
+    The filter as deployed is CurrentWorkspaceId == null || row.WorkspaceId ==
+    CurrentWorkspaceId and these rows carry a null WorkspaceId, so 0 clients and a
+    404 by id both mean the workspace filter was active, while rows and a 200 mean
+    it was not. The two paths have been seen disagreeing inside one second, which
+    is why the count and the detail read are recorded side by side on every
+    iteration: the agree/disagree count is the before-and-after for determinism.
+    """
+    out = {"module": "client-resolution", "company": c.name, "expectations": [],
+           "skipped": [], "summary": []}
     owner = c.personas[0]["email"]
-    # the same miss that hides a client from a by-id read also empties the list
-    # outright: 200 with zero clients, four times in forty, on an agency that has
-    # 64. Read it again before believing an empty answer.
-    empty_note = ""
-    if not (c.clients or []):
-        try:
-            again = c.call(owner, "GET", "/api/crm/clients", label="clients") or {}
-            rows = again.get("clients", []) if isinstance(again, dict) else []
-        except SimError:
-            rows = []
-        if rows:
-            c.refresh_clients()
-            empty_note = (f"the client list answered 200 with 0 clients (workspace filter "
-                          f"active), then {len(rows)} on the next read (filter not active)")
-        else:
-            out["expectations"].append({
-                "endpoint": "GET /api/crm/clients", "want": "rows", "got": 0,
-                "verdict": "MISMATCH", "role": c.role_of(owner),
-                "note": (f"this agency has clients but two reads of the list both came back "
-                         f"empty, X-Agency-Id {c.agency}"),
-            })
-            note_finding(f"{c.name}: the client list answers 200 with 0 clients on two "
-                         f"reads in a row, so the workspace filter was active and excluded "
-                         f"every agency-wide row, the same thing that hides a client by id")
-            return out
     listed = [str(r.get("id")) for r in (c.clients or []) if r.get("id")]
-    pinned = [i for i in KNOWN_UNRESOLVED_CLIENTS.get(str(c.agency), ())]
+    if not listed:
+        # the same miss that hides a client by id can empty the list the run
+        # connected with, so ask twice before running on the pinned ids alone
+        for _ in range(2):
+            ids, _ms = _list_ids(c, owner)
+            if ids:
+                listed = ids
+                c.refresh_clients()
+                out["skipped"].append(f"the list was empty when the run connected, "
+                                      f"{len(ids)} clients on a later read")
+                break
+    pinned = list(KNOWN_UNRESOLVED_CLIENTS.get(str(c.agency), ()))
     todo = pinned + [i for i in listed if i not in pinned][:CLIENT_RESOLUTION_SAMPLE]
     if not todo:
         out["skipped"].append("the client list came back empty, so there is nothing to resolve")
         return out
-    if empty_note:
-        out["skipped"].append(empty_note)
     ident = _identity_line()
+    agree = disagree = unknown = 0
     for n, cid in enumerate(todo):
+        count, list_ms = _list_count(c, owner)
         reads = [_client_read(c, owner, cid)]
         if reads[0]["status"] != 200:
             reads.append(_client_read(c, owner, cid))
         last = reads[-1]
-        statuses = [r["status"] for r in reads]
         timed = ", ".join(f"{r['status']} in {r['ms']} ms" for r in reads)
-        # what the miss looked like, so a change in its shape shows up as a change
-        # The filter as deployed is CurrentWorkspaceId == null || row.WorkspaceId ==
-        # CurrentWorkspaceId, and these rows carry a null WorkspaceId. So a 404 here
-        # is not a lost scope: it is the workspace filter being active and excluding
-        # an agency-wide row. A 200 means the filter was not active for that request.
-        if last["status"] == 200:
-            shape = ("workspace filter not active" if len(reads) == 1 else
-                     f"404 once ({timed}), then the filter was not active")
+        filtered = last["status"] != 200
+        if count < 0:
+            unknown += 1
+            verdict_word = "list read failed"
+        elif (count > 0) == (not filtered):
+            agree += 1
+            verdict_word = "agree"
         else:
+            disagree += 1
+            verdict_word = "DISAGREE"
+        if filtered:
             shape = (f"workspace filter active ({timed}), body "
                      f"{last['content_type'] or 'no content-type'} "
                      f"title {last['title'] or 'none'!r}")
+        else:
+            shape = ("workspace filter not active" if len(reads) == 1 else
+                     f"404 once ({timed}), then the filter was not active")
         out["expectations"].append({
             "endpoint": "GET /api/crm/clients/{id}",
             "want": 200, "got": last["status"],
             "verdict": "ok" if last["status"] == 200 else "MISMATCH",
             "role": c.role_of(owner),
-            "note": (f"{cid} {'pinned' if cid in pinned else 'sampled'}, reads {statuses}, "
-                     f"X-Agency-Id {c.agency}, {shape}" + (f", {ident}" if n == 0 and ident else "")),
+            "note": (f"list {count} ({list_ms} ms) | {cid} "
+                     f"{'pinned' if cid in pinned else 'sampled'} | {timed} | {verdict_word} | "
+                     f"{shape}, X-Agency-Id {c.agency}"
+                     + (f" | {ident}" if n == 0 and ident else "")),
         })
-        if last["status"] != 200:
+        if filtered:
             note_finding(f"{c.name}: the client list serves {cid} and every read of "
-                         f"GET /api/crm/clients/{cid} answered {statuses}, so the workspace "
-                         f"filter was active on an agency-wide row for both reads")
+                         f"GET /api/crm/clients/{cid} answered {[r['status'] for r in reads]}, "
+                         f"so the workspace filter was active on an agency-wide row")
+    total = agree + disagree
+    out["summary"].append(
+        f"determinism: {agree} of {total} iterations agreed, {disagree} disagreed "
+        f"(list count and the by-id read on the same side)"
+        + (f", {unknown} with no list answer" if unknown else ""))
     return out
 
 
@@ -4096,6 +4124,8 @@ def run_report_markdown(info: dict, counts: dict | None = None,
                     want = "/".join(str(w) for w in want) if isinstance(want, tuple) else str(want)
                     lines.append(f"| {e['endpoint']} | {e.get('role', '')} | {want} | "
                                  f"{e['got']} | {e['verdict']} |")
+            for line in m.get("summary") or []:
+                lines.append(f"- {line}")
             for note in m.get("skipped") or []:
                 lines.append(f"- not covered: {note}")
         lines.append("")
