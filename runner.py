@@ -1276,12 +1276,13 @@ def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> i
 # coverage.
 MODULE_NAMES = ("contracts", "ai", "admin", "platformsecurity", "campaign",
                 "collaboration", "operations", "resource",
-                "portal", "billing", "notifications", "hr", "hrself")
+                "portal", "billing", "notifications", "hr", "hrself", "finance")
 # requests one episode costs per company, measured, used to raise the budget
 # floor so module coverage never starves the mix it was added to
 MODULE_COST = {"contracts": 33, "ai": 16, "admin": 12, "platformsecurity": 14,
                "campaign": 12, "collaboration": 10, "operations": 32, "resource": 24,
-               "portal": 10, "billing": 12, "notifications": 7, "hr": 11, "hrself": 18}
+               "portal": 10, "billing": 12, "notifications": 7, "hr": 11, "hrself": 18,
+               "finance": 12}
 # the writes that must leave a notification behind, so the assertion does not
 # count a settings change or a portal comment as one that should have
 NOTIFY_LABELS = {"create_project", "create_task", "create_content", "create_invoice",
@@ -2592,13 +2593,94 @@ def episode_resource(c: "Company", run_start: str) -> dict:
     return out
 
 
+def episode_finance(c: "Company", run_start: str) -> dict:
+    """Finance: an invoice's money path, and the rule that guards it.
+
+    The invoice is created, sent, paid, then cancelled: the cancel is refused while a payment
+    sits against it, which is the rule reset has been hitting all along. The payment is then
+    refunded through the payments route (refunds live on the payment, not the invoice) and the
+    same cancel goes through, so the episode leaves a cancelled invoice rather than a paid one
+    reset cannot remove. A Designer holds no finance key and is refused the invoice list.
+    """
+    out = {"module": "finance", "company": c.name, "expectations": [], "skipped": [],
+           "roles": [], "notes": []}
+    owner = c.personas[0]["email"]
+    outsider = (_persona_by_role(c, "Designer") or _persona_by_role(c, "Copywriter")
+                or _persona_by_role(c, "Account Manager"))
+    _note_roles(c, out, [owner, outsider] if outsider else [owner])
+    _try(c, owner, "GET", "/api/finance/invoices", out, label="finance_invoices")
+    clients = _try(c, owner, "GET", "/api/crm/clients", out, label="finance_clients")
+    rows = (clients if isinstance(clients, list)
+            else (clients or {}).get("clients") or (clients or {}).get("items") or [])
+    client = next((r for r in rows if isinstance(r, dict) and r.get("id")), None)
+    if not client:
+        out["skipped"].append("no client account to bill, so the invoice path was not driven")
+        return out
+    today = datetime.now(UTC).date()
+    inv = _try(c, owner, "POST", "/api/finance/invoices", out, write=True, label="finance_invoice_create",
+               payload={"clientAccountId": client.get("id"), "contractId": None, "projectId": None,
+                        "taxRate": 0, "currency": c.currency,
+                        "issueDateUtc": f"{today}T00:00:00Z",
+                        "dueDateUtc": f"{today + timedelta(days=14)}T00:00:00Z",
+                        "notes": f"{TAG} episode invoice",
+                        "items": [{"description": f"{MARK}service", "quantity": 1,
+                                   "unitPrice": 100}]})
+    iid = (inv or {}).get("id") if isinstance(inv, dict) else None
+    if not iid:
+        out["skipped"].append("the invoice could not be created, so its money path was not driven")
+        return out
+    _check(c, out, owner, "a new invoice is a Draft", "Draft", inv.get("status"))
+    sent = _try(c, owner, "POST", f"/api/finance/invoices/{iid}/send", out, write=True,
+                want=(200, 204), label="finance_invoice_send")
+    if isinstance(sent, dict):
+        _check(c, out, owner, "sending the invoice moves it out of Draft", "Sent", sent.get("status"))
+    amount = inv.get("total") or inv.get("totalAmount") or 100
+    pay = _try(c, owner, "POST", "/api/finance/payments", out, write=True, label="finance_payment",
+               payload={"invoiceId": iid, "amount": amount, "method": "BankTransfer",
+                        "reference": f"{MARK}payment", "notes": f"{TAG} episode payment"})
+    pid = (pay or {}).get("id") if isinstance(pay, dict) else None
+    if pid:
+        _try(c, owner, "POST", f"/api/finance/invoices/{iid}/cancel", out, write=True, want=409,
+             label="finance_cancel_paid_invoice_refused",
+             payload={"reason": f"{TAG} episode cancel"},
+             note="an invoice with a payment against it refuses cancellation; the payment has to "
+                  "be refunded first")
+        refunded = _try(c, owner, "POST", f"/api/finance/payments/{pid}/refund", out, write=True,
+                        want=(200, 201), label="finance_refund_payment",
+                        payload={"paymentId": pid, "reason": f"{TAG} episode refund"},
+                        note="the refund lives on the payment route, not on the invoice")
+        if refunded is not None:
+            cancelled = _try(c, owner, "POST", f"/api/finance/invoices/{iid}/cancel", out,
+                             write=True, want=(200, 204), label="finance_cancel_after_refund",
+                             payload={"reason": f"{TAG} episode cancel after refund"})
+            if isinstance(cancelled, dict):
+                _check(c, out, owner, "the invoice cancels once its payment is refunded",
+                       "Cancelled", cancelled.get("status"))
+            else:
+                after = _try(c, owner, "GET", f"/api/finance/invoices/{iid}", out,
+                             label="finance_invoice_readback")
+                _check(c, out, owner, "the invoice cancels once its payment is refunded",
+                       "Cancelled", (after or {}).get("status") if isinstance(after, dict) else None)
+    else:
+        out["skipped"].append("the payment was not recorded, so the paid-invoice rule and the "
+                              "refund were not driven")
+    if outsider:
+        _try(c, outsider, "GET", "/api/finance/invoices", out, want=403,
+             label="finance_invoices_refused",
+             note="the finance surface needs a finance key, which a designer does not hold")
+    out["notes"].append("this is the refund route the earlier reset note was missing: refunds "
+                        "are recorded against the payment, and the invoice can then be cancelled")
+    return out
+
+
 MODULE_EPISODES = {"portal": episode_portal, "billing": episode_billing,
                    "notifications": episode_notifications, "hr": episode_hr,
                    "contracts": episode_contracts,
                    "ai": episode_ai,
                    "admin": episode_admin, "platformsecurity": episode_platformsecurity,
                    "campaign": episode_campaign, "hrself": episode_hrself,
-                   "collaboration": episode_collaboration, "operations": episode_operations, "resource": episode_resource}
+                   "collaboration": episode_collaboration, "operations": episode_operations,
+                   "resource": episode_resource, "finance": episode_finance}
 
 
 # ---------------------------------------------------------------------------
