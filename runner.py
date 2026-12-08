@@ -1516,7 +1516,7 @@ MATRIX_ENDPOINTS = (
     ("GET", "/api/crm/clients", "clients.view"),
     ("GET", "/api/crm/leads", "leads.view"),
     ("GET", "/api/timetracking/entries", "timetracking.view"),
-    ("GET", "/api/mentions/members", "members.view"),
+    ("GET", "/api/mentions/members", "staff"),
     ("GET", "/api/tenant/agencies/{agency}/team-members", "members.view"),
     ("GET", "/api/hr/employees", "hr.view"),
     ("GET", "/api/hr/settings", "hr.manage"),
@@ -1536,7 +1536,7 @@ MATRIX_ENDPOINTS = (
     ("GET", "/api/crm/client-portal/me", "client"),
     ("GET", "/api/crm/client-portal/requests", "any"),
     ("GET", "/api/crm/client-portal/approvals", "any"),
-    ("GET", "/api/finance/portal/invoices", "client"),
+    ("GET", "/api/finance/portal/invoices", "client:canViewInvoices"),
 )
 
 # mismatches we already know about, so the detector does not cry wolf every run
@@ -1557,9 +1557,18 @@ def mode_matrix(api: Api, companies: list[Company], args) -> dict:
     if not c.ready:
         c.connect()
     rows: list[dict] = []
+    flags: dict = {}
     for p in c.personas[:12]:
         email = p["email"]
         role = c.role_of(email)
+        if role == "Client" and email not in flags:
+            # what this client is allowed to see is a flag on their own portal
+            # profile, not a role permission, so ask the app for it
+            try:
+                me = c.call(email, "GET", "/api/crm/client-portal/me", label="matrix")
+                flags[email] = me if isinstance(me, dict) else {}
+            except SimError:
+                flags[email] = {}
         try:
             perms = c.perms_of(email)
         except SimError as e:
@@ -1572,6 +1581,14 @@ def mode_matrix(api: Api, companies: list[Company], args) -> dict:
                 continue
             if need == "any":
                 want = 200
+            elif need == "staff":
+                want = 403 if role == "Client" else 200
+            elif need.startswith("client:"):
+                flag = need.split(":", 1)[1]
+                if role != "Client":
+                    want = 403
+                else:
+                    want = 200 if flags.get(email, {}).get(flag) else 403
             elif need == "client":
                 want = 200 if role == "Client" else 403
             else:
