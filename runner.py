@@ -2529,14 +2529,20 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
                         out["blocked"].append(f"login as the invited member: {e}")
         except SimError as e:
             out["blocked"].append(f"invite: {e}")
-        # isolation: the new tenant must not reach the seeded agency's data
+        # isolation: the new tenant must not reach the seeded agency's data.
+        # This used to pass soft=True, which clears any error below 500, so the 403
+        # came back as a normal answer and the next line recorded a leak that never
+        # happened. A refusal is the right answer here; only a 200 with rows is a leak.
         for probe_agency, label in ((c.agency, f"{c.name} (seeded agency)"),):
             try:
-                api.request("GET", "/api/crm/clients", token=tok, agency=probe_agency,
-                            label="isolation_probe", actor=email, role="New owner",
-                            obj=label, soft=True)
-                out["steps"].append({"step": "isolation", "agency": label, "result": "REACHABLE (leak)"})
-                note_finding(f"tenant isolation: a brand-new agency's owner read {label}'s clients")
+                body = api.request("GET", "/api/crm/clients", token=tok, agency=probe_agency,
+                                   label="isolation_probe", actor=email, role="New owner",
+                                   obj=label)
+                rows = (body or {}).get("clients") if isinstance(body, dict) else None
+                out["steps"].append({"step": "isolation", "agency": label,
+                                     "result": f"REACHABLE (leak), {len(rows or [])} rows"})
+                note_finding(f"tenant isolation: a brand-new agency's owner read {label}'s "
+                             f"clients, {len(rows or [])} rows")
             except SimError as e:
                 out["steps"].append({"step": "isolation", "agency": label, "result": f"refused: {e}"[:160]})
     return out
