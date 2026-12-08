@@ -1682,6 +1682,7 @@ def run_story_set(api: Api, companies: list[Company], slot: int, args) -> list:
 
 def mode_live(api: Api, companies: list[Company], args) -> dict:
     moment = now_cairo()
+    run_start = datetime.now(UTC).isoformat()   # module episodes assert against it
     weight = weight_for(moment)
     w = warmup(api)
     info = {"mode": "live", "cairo_time": moment.isoformat(), "weight": round(weight, 3),
@@ -1752,7 +1753,7 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
                 if not REC.budget_left():
                     break
                 try:
-                    module_out.append(MODULE_EPISODES[name](c, info["started_at"]))
+                    module_out.append(MODULE_EPISODES[name](c, run_start))
                 except Exception as e:  # noqa: BLE001
                     module_out.append({"module": name, "company": c.name, "expectations": [],
                                        "skipped": [f"harness error: {type(e).__name__}: {e}"]})
