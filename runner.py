@@ -1331,6 +1331,9 @@ def episode_portal(c: "Company", run_start: str) -> dict:
         return out
     me = _try(c, client, "GET", "/api/crm/client-portal/me", out, label="portal_me")
     account = me.get("clientAccountId") if isinstance(me, dict) else None
+    # what a client may open is a flag on their own portal profile, so a 403 on
+    # the invoice list is the right answer when canViewInvoices is false
+    can_invoices = True if not isinstance(me, dict) else bool(me.get("canViewInvoices", True))
     reqs = _try(c, client, "GET", "/api/crm/client-portal/requests", out, label="portal_requests")
     items = (reqs or {}).get("items") or [] if isinstance(reqs, dict) else []
     if items:
@@ -1358,7 +1361,10 @@ def episode_portal(c: "Company", run_start: str) -> dict:
     else:
         out["skipped"].append("no pending SIM approval for the client to decide")
     _try(c, client, "GET", "/api/crm/client-portal/tasks", out, label="portal_tasks")
-    _try(c, client, "GET", "/api/finance/portal/invoices", out, label="portal_invoices")
+    _try(c, client, "GET", "/api/finance/portal/invoices", out,
+         want=200 if can_invoices else 403, label="portal_invoices",
+         note="" if can_invoices else
+         "this client's portal profile has canViewInvoices false, so 403 is correct")
     owner = c.personas[0]["email"]
     if account:
         # the access screen is a list filtered by account, not a path segment:
