@@ -283,7 +283,7 @@ class Api:
         self.agencies: dict[str, str] = {}
         self.lock = threading.Lock()
 
-    def request(self, method: str, path: str, *, token=None, agency=None,
+    def request(self, method: str, path: str, *, token=None, agency=None, workspace=None,
                 payload=None, label=None, write=False, cold=False, soft=False,
                 actor=None, role=None, obj=None, name=None, detail=None,
                 company=None):
@@ -293,6 +293,8 @@ class Api:
             headers["Authorization"] = "Bearer " + token
         if agency:
             headers["X-Agency-Id"] = agency
+        if workspace:
+            headers["X-Workspace-Id"] = workspace
         data = None
         if payload is not None:
             data = json.dumps(payload).encode()
@@ -455,9 +457,10 @@ class Company:
         return ""
 
     def call(self, email: str, method: str, path: str, payload=None, *, write=False, label=None, soft=False,
-             obj=None, detail=None):
+             obj=None, detail=None, workspace=None):
         return self.api.request(method, path, token=self.token(email),
-                                agency=self.agency, payload=payload, write=write, label=label, soft=soft,
+                                agency=self.agency, workspace=workspace, payload=payload,
+                                write=write, label=label, soft=soft,
                                 actor=email, role=self.role_of(email), obj=obj or _obj_from(payload),
                                 name=self.name_of(email), detail=detail, company=self.name)
 
@@ -1572,12 +1575,13 @@ def _identity_line() -> str:
     return f"identity: {server}, X-Powered-By {powered}, {cookies}"
 
 
-def _client_read(c: "Company", who: str, cid: str) -> dict:
+def _client_read(c: "Company", who: str, cid: str, workspace: str = "") -> dict:
     """One read of a single client, with the shape and the time of the answer kept."""
     row = {"id": cid, "status": 0, "content_type": "", "title": "", "ms": 0}
     t0 = time.perf_counter()
     try:
-        c.call(who, "GET", f"/api/crm/clients/{cid}", label="client_resolution")
+        c.call(who, "GET", f"/api/crm/clients/{cid}", label="client_resolution",
+               workspace=workspace or None)
         row["status"] = 200
     except SimError as e:
         row["status"] = e.status or _status_of(e)
@@ -1686,6 +1690,24 @@ def episode_client_resolution(c: "Company", run_start: str) -> dict:
             note_finding(f"{c.name}: the client list serves {cid} and every read of "
                          f"GET /api/crm/clients/{cid} answered {[r['status'] for r in reads]}, "
                          f"so the workspace filter was active on an agency-wide row")
+    # Is the row stamped with the agency's Main workspace id? With the header set the
+    # filter takes its non-null branch, so a 200 means the row carries that id. After
+    # the CRM_BackfillWorkspaceMain migration this reads 200 where it used to 404,
+    # which is why the flip stopped changing the answer rather than being fixed.
+    ws_id = ""
+    try:
+        ws_rows = c.call(owner, "GET", "/api/identity/workspaces", label="client_resolution_ws")
+        if isinstance(ws_rows, list) and ws_rows:
+            ws_id = str(ws_rows[0].get("workspaceId") or "")
+    except SimError:
+        pass
+    if ws_id:
+        probe = _client_read(c, owner, todo[0], workspace=ws_id)
+        out["summary"].append(
+            f"workspace stamp: {todo[0][:8]} reads {probe['status']} in {probe['ms']} ms with "
+            f"X-Workspace-Id {ws_id} "
+            + ("(the row carries that id)" if probe["status"] == 200 else
+               "(the row does not carry that id, so an active workspace hides it)"))
     total = agree + disagree
     in_play = filt_agree + filt_disagree
     out["summary"].append(
