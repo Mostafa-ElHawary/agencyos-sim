@@ -1283,7 +1283,9 @@ MODULE_COST = {"contracts": 33, "ai": 16, "admin": 12, "platformsecurity": 14,
                "campaign": 12, "collaboration": 10, "operations": 32, "resource": 24,
                "portal": 10, "billing": 12, "notifications": 7, "hr": 11, "hrself": 18,
                "finance": 12, "crm": 16, "projects": 20, "taskmanagement": 16, "content": 16, "timetracking": 16,
-               "tenant": 16, "identity": 14}
+               "tenant": 19, "identity": 14}
+# every company this run drives, so a cross-tenant probe can borrow another agency's owner
+RUN_COMPANIES: list["Company"] = []
 # the writes that must leave a notification behind, so the assertion does not
 # count a settings change or a portal comment as one that should have
 NOTIFY_LABELS = {"create_project", "create_task", "create_content", "create_invoice",
@@ -3181,6 +3183,49 @@ def episode_tenant(c: "Company", run_start: str) -> dict:
         _try(c, outsider, "GET", f"{base}/access-audit", out, want=403,
              label="tenant_access_audit_refused",
              note="the access audit is an owner-level read, not a member one")
+    # cross-tenant isolation as a real assertion: another agency's owner must not read this
+    # agency's clients, and the refusal has to say why. A tenantless signup token cannot prove
+    # this - it is refused for having no tenant at all - so the probe borrows a real second
+    # tenant from the same run.
+    others = [x for x in RUN_COMPANIES if x is not c]
+    if not others:
+        out["skipped"].append("this run drives one agency, so there is no second tenant to "
+                              "probe cross-tenant isolation with")
+    for other in others:
+        other_owner = other.personas[0]["email"]
+        try:
+            tok = c.api.login(other_owner, other.password)
+            if not other.agency:
+                # the other company may not have been connected yet in this run order
+                other.agency = c.api.agency_of(tok)
+        except SimError as e:
+            out["skipped"].append(f"{other.name}'s owner could not sign in for the cross-tenant "
+                                  f"probe: {str(e)[:120]}")
+            continue
+        if not other.agency or other.agency == c.agency:
+            out["skipped"].append(f"{other.name} reports no separate agency, so there is no "
+                                  f"second tenant to probe against")
+            continue
+        got, err, code = 0, "", ""
+        try:
+            c.api.request("GET", "/api/crm/clients", token=tok, agency=c.agency,
+                          label="tenant_cross_tenant_clients", company=c.name,
+                          actor=other_owner, role=other.role_of(other_owner),
+                          obj=f"{other.name}'s owner asks for {c.name}'s clients")
+            got = 200
+        except SimError as e:
+            got, err = _status_of(e), str(e)[:200]
+            m = re.search(r"-> \d{3} (\S+)", str(e))
+            code = m.group(1) if m else ""
+        out["expectations"].append({
+            "endpoint": f"GET /api/crm/clients as {other.name}'s owner with X-Agency-Id of {c.name}",
+            "want": 403, "got": got, "verdict": "ok" if got == 403 else "MISMATCH",
+            "role": other.role_of(other_owner) or "",
+            "note": "" if got == 403 else (err or f"the call answered {got}")})
+        _check(c, out, other_owner,
+               f"{other.name}'s owner is refused {c.name}'s clients with WORKSPACE_ACCESS_REQUIRED",
+               "WORKSPACE_ACCESS_REQUIRED", code,
+               note=f"the call answered {got} {code}".strip())
     out["notes"].append("the visibility rule and the invitation are both removed by the episode")
     return out
 
@@ -6145,6 +6190,7 @@ def main(argv: list[str]) -> int:
     if args.tokens_file:
         api.tokens.update(json.loads(Path(args.tokens_file).read_text(encoding="utf-8")))
     companies = [Company(api, sc, args.password) for sc in scenarios]
+    RUN_COMPANIES[:] = companies
 
     set_state_dir(args.state_dir)
     started = datetime.now(UTC).isoformat()
