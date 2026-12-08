@@ -1274,10 +1274,14 @@ def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> i
 # the company. Every call carries an expectation (what the app should answer) and
 # the episode keeps the verdict, because a module nobody asserted on is not
 # coverage.
-MODULE_NAMES = ("portal", "billing", "notifications", "hr")
+MODULE_NAMES = ("contracts", "ai", "admin", "platformsecurity", "campaign",
+                "collaboration", "operations", "resource",
+                "portal", "billing", "notifications", "hr")
 # requests one episode costs per company, measured, used to raise the budget
 # floor so module coverage never starves the mix it was added to
-MODULE_COST = {"portal": 10, "billing": 11, "notifications": 4, "hr": 9}
+MODULE_COST = {"contracts": 33, "ai": 16, "admin": 12, "platformsecurity": 14,
+               "campaign": 12, "collaboration": 10, "operations": 10, "resource": 8,
+               "portal": 10, "billing": 11, "notifications": 4, "hr": 9}
 # the writes that must leave a notification behind, so the assertion does not
 # count a settings change or a portal comment as one that should have
 NOTIFY_LABELS = {"create_project", "create_task", "create_content", "create_invoice",
@@ -1304,12 +1308,26 @@ def _ts(value) -> datetime | None:
         return None
 
 
-def _try(c: "Company", who: str, method: str, path: str, out: dict, *,
+def _try(c: "Company", who: str | None, method: str, path: str, out: dict, *,
          payload=None, write: bool = False, want=200, label: str = "module",
-         note: str = ""):
-    """One call with its expectation attached. Never raises."""
+         note: str = "", platform_token: str | None = None):
+    """One call with its expectation attached. Never raises.
+
+    who=None with no platform token sends the call with no token at all: the public
+    contract signing link is the one flow in these modules a person reaches without
+    signing in. platform_token sends it as the SystemAdmin, with no agency header,
+    which is the identity the platform-scoped modules answer to.
+    """
     try:
-        body = c.call(who, method, path, payload, write=write, label=label)
+        if platform_token:
+            body = c.api.request(method, path, token=platform_token, payload=payload,
+                                 label=label, write=write, company=c.name,
+                                 actor="system-admin", role="SystemAdmin")
+        elif who is None:
+            body = c.api.request(method, path, payload=payload, label=label,
+                                 company=c.name, write=write)
+        else:
+            body = c.call(who, method, path, payload, write=write, label=label)
         got, err = 200, ""
     except SimError as e:
         body, got, err = None, _status_of(e), str(e)[:200]
@@ -1318,13 +1336,61 @@ def _try(c: "Company", who: str, method: str, path: str, out: dict, *,
     out["expectations"].append({
         "endpoint": f"{method} {template_path(path)}",
         "want": want, "got": got, "verdict": "ok" if ok else "MISMATCH",
-        "role": c.role_of(who), "note": note or ("" if ok else err)})
+        "role": "SystemAdmin" if platform_token else ((c.role_of(who) if who else "anonymous") or ""),
+        "note": note or ("" if ok else err)})
     return body
+
+
+def _check(c: "Company", out: dict, who: str | None, label: str, want, got,
+           note: str = "") -> bool:
+    """One field-level assertion, in the same shape as a status assertion.
+
+    A module that only checks the status of its calls does not say whether the
+    state it asked for actually changed, so every episode states both.
+    """
+    ok = want == got
+    out["expectations"].append({
+        "endpoint": label, "want": want, "got": got,
+        "verdict": "ok" if ok else "MISMATCH",
+        "role": (c.role_of(who) if who else "anonymous") or "",
+        "note": "" if ok else note})
+    return ok
+
+
+PLATFORM_EMAIL_ENV = "SIM_PLATFORM_EMAIL"
+PLATFORM_PASSWORD_ENV = "SIM_PLATFORM_PASSWORD"
+
+
+def _platform_token(c: "Company") -> tuple[str | None, str]:
+    """The SystemAdmin identity the platform-scoped modules answer to.
+
+    Admin and PlatformSecurity are platform modules: every endpoint there refuses an
+    agency owner with 403 and answers the SystemAdmin. The credential is never in a
+    scenario file or in the repo, so an unset environment is reported, not guessed.
+    """
+    email = os.environ.get(PLATFORM_EMAIL_ENV, "").strip()
+    password = os.environ.get(PLATFORM_PASSWORD_ENV, "").strip()
+    if not email or not password:
+        return None, (f"{PLATFORM_EMAIL_ENV}/{PLATFORM_PASSWORD_ENV} are not set, so the platform "
+                      f"modules have no SystemAdmin identity to run as; the agency-owner refusal "
+                      f"is still asserted")
+    try:
+        return c.api.login(email, password), ""
+    except SimError as e:
+        return None, f"the SystemAdmin identity could not sign in: {str(e)[:160]}"
+
+
+def _note_roles(c: "Company", out: dict, emails) -> None:
+    """Record which roles an episode actually acted as, so a report names them."""
+    for email in emails:
+        role = c.role_of(email) if email else ""
+        if role and role not in out["roles"]:
+            out["roles"].append(role)
 
 
 def episode_portal(c: "Company", run_start: str) -> dict:
     """What the customer sees: the client portal driven as this company's client."""
-    out = {"module": "portal", "company": c.name, "expectations": [], "skipped": []}
+    out = {"module": "portal", "company": c.name, "expectations": [], "skipped": [], "roles": []}
     client = _persona_by_role(c, "Client")
     if not client:
         out["skipped"].append("this scenario has no Client persona")
@@ -1374,6 +1440,7 @@ def episode_portal(c: "Company", run_start: str) -> dict:
              label="portal_access")
     else:
         out["skipped"].append("portal access needs a client account id; /me returned none")
+    _note_roles(c, out, [client, owner])
     return out
 
 
@@ -1383,7 +1450,7 @@ def episode_billing(c: "Company", run_start: str) -> dict:
     Nothing here charges, changes the plan, changes auto-renew or redeems a
     coupon: those are recorded as not covered instead of called.
     """
-    out = {"module": "billing", "company": c.name, "expectations": [], "skipped": []}
+    out = {"module": "billing", "company": c.name, "expectations": [], "skipped": [], "roles": []}
     owner = c.personas[0]["email"]
     _try(c, owner, "GET", "/api/subscriptions/me", out, label="billing_subscription")
     for label, path in (("billing_overview", "/api/subscriptions/my-overview"),
@@ -1418,13 +1485,14 @@ def episode_billing(c: "Company", run_start: str) -> dict:
     out["skipped"].append("billing writes not covered by policy: no charge, no plan change, "
                           "no auto-renew change, no coupon redemption, and no payment-method "
                           "read endpoint exists to call")
+    _note_roles(c, out, [owner])
     return out
 
 
 def episode_notifications(c: "Company", run_start: str) -> dict:
     """The notification list, the unread count, mark-read, and the assertion that
     a write in this run produced a notification."""
-    out = {"module": "notifications", "company": c.name, "expectations": [], "skipped": []}
+    out = {"module": "notifications", "company": c.name, "expectations": [], "skipped": [], "roles": []}
     owner = c.personas[0]["email"]
     rows = _try(c, owner, "GET", "/api/notifications", out, label="notif_list")
     _try(c, owner, "GET", "/api/notifications/unread-count", out, label="notif_unread")
@@ -1453,12 +1521,13 @@ def episode_notifications(c: "Company", run_start: str) -> dict:
             "role": c.role_of(owner),
             "note": "" if fresh else "this run wrote rows in this company and no notification "
                                     "was created for them"})
+    _note_roles(c, out, [owner])
     return out
 
 
 def episode_hr(c: "Company", run_start: str) -> dict:
     """HR reads as the owner, then the known defect: hr.view granted, still 403."""
-    out = {"module": "hr", "company": c.name, "expectations": [], "skipped": []}
+    out = {"module": "hr", "company": c.name, "expectations": [], "skipped": [], "roles": []}
     owner = c.personas[0]["email"]
     _try(c, owner, "GET", "/api/hr/employees", out, label="hr_employees")
     _try(c, owner, "GET", "/api/hr/settings", out, label="hr_settings")
@@ -1506,11 +1575,501 @@ def episode_hr(c: "Company", run_start: str) -> dict:
             except SimError as e:
                 note_finding(f"{c.name}: the hr.view override could not be cleared: {str(e)[:160]}")
             c.drop_token(who)
+    _note_roles(c, out, [owner, who])
+    return out
+
+
+def episode_contracts(c: "Company", run_start: str) -> dict:
+    """The contract lifecycle, driven by the roles that own it.
+
+    Operations Manager writes the contract and drives it to Active (contracts.create,
+    contracts.update, contracts.view); the Owner is the only one who may decide the
+    owner-approval step; the Account Manager may read and may not create; the client
+    signs through the public token link and then sees the contract in the portal.
+    Every step asserts the status the app returns and the state it reports afterwards.
+    """
+    out = {"module": "contracts", "company": c.name, "expectations": [], "skipped": [],
+           "roles": []}
+    owner = c.personas[0]["email"]
+    ops = _persona_by_role(c, "Operations Manager")
+    am = _persona_by_role(c, "Account Manager")
+    client = _persona_by_role(c, "Client")
+    if not ops:
+        out["skipped"].append("this scenario has no Operations Manager, the role that holds "
+                              "contracts.create/update on this agency")
+        return out
+    _note_roles(c, out, [ops, owner, am, client])
+
+    # the contract belongs to the portal client of this company, so the client's own
+    # portal list is the cross-role assertion at the end; else the first active client
+    account = None
+    if client:
+        me = _try(c, client, "GET", "/api/crm/client-portal/me", out, label="contracts_portal_me")
+        account = (me or {}).get("clientAccountId") if isinstance(me, dict) else None
+    if not account:
+        account = c.ensure_active_client(owner, None)
+    if not account:
+        out["skipped"].append("no client account to attach a contract to")
+        return out
+
+    today = datetime.now(UTC).date()
+    name = f"{MARK}contract-{random.randint(1000, 9999)}"
+    created = _try(c, ops, "POST", "/api/contracts", out, write=True, label="contracts_create",
+                   payload={"clientAccountId": account, "name": name, "type": "Retainer",
+                            "value": 24000, "currency": c.currency, "cycle": "Monthly",
+                            "paymentTerms": "Net 15",
+                            "startDate": f"{today}T00:00:00Z",
+                            "endDate": f"{today + timedelta(days=90)}T00:00:00Z",
+                            "renewalProb": "Medium", "requireOwnerApproval": True,
+                            "requireClientApproval": True, "requireLegalApproval": False,
+                            "notes": f"{TAG} episode contract",
+                            "services": [{"serviceName": "Retainer hours", "quantity": 1,
+                                          "frequency": "Monthly", "unitPrice": 24000}]})
+    cid = (created or {}).get("id") if isinstance(created, dict) else None
+    if cid:
+        _check(c, out, ops, "contract status after create", "Draft", created.get("status"),
+               "a new contract starts as a draft")
+        _check(c, out, ops, "contract number shape", True,
+               bool(re.match(r"^CTR-\d{4}-\d{5}$", str(created.get("contractNumber") or ""))),
+               f"got {created.get('contractNumber')!r}")
+    else:
+        out["skipped"].append("the contract could not be created, so the lifecycle was not driven")
+        return out
+
+    # the role boundary: an Account Manager holds contracts.view only
+    if am:
+        _try(c, am, "GET", "/api/contracts", out, label="contracts_list_as_am")
+        _try(c, am, "POST", "/api/contracts", out, write=True, want=403,
+             label="contracts_create_as_am",
+             payload={"clientAccountId": account, "name": f"{MARK}am-{random.randint(100, 999)}",
+                      "type": "Retainer", "value": 5000, "currency": c.currency,
+                      "cycle": "Monthly", "renewalProb": "Medium",
+                      "requireOwnerApproval": False, "requireClientApproval": False,
+                      "requireLegalApproval": False})
+
+    submitted = _try(c, ops, "POST", f"/api/contracts/{cid}/submit", out, write=True,
+                     label="contracts_submit")
+    if isinstance(submitted, dict):
+        _check(c, out, ops, "contract status after submit", "PendingApproval",
+               submitted.get("status"), "submit moves a draft into the approval chain")
+
+    details = _try(c, ops, "GET", f"/api/contracts/{cid}", out, label="contracts_details")
+    approvals = (details or {}).get("approvals") or [] if isinstance(details, dict) else []
+    steps = {str(a.get("step")): a for a in approvals}
+    _check(c, out, ops, "approval steps after submit",
+           ["ClientApproval", "InternalReview", "OwnerApproval"], sorted(steps),
+           "owner and client steps follow the contract's own flags")
+    _try(c, ops, "GET", "/api/contracts/approvals", out, label="contracts_approvals_queue")
+
+    # the owner step is the owner's alone, and the client step is the client's
+    owner_step = steps.get("OwnerApproval") or {}
+    review_step = steps.get("InternalReview") or {}
+    if owner_step.get("id"):
+        _try(c, ops, "POST", f"/api/contracts/{cid}/approvals/{owner_step['id']}/decision", out,
+             write=True, want=403, label="contracts_owner_step_as_ops",
+             payload={"decision": "Approved", "comment": f"{TAG} should be refused"},
+             note="the owner-approval step is the agency owner's decision only")
+        decided = _try(c, owner, "POST", f"/api/contracts/{cid}/approvals/{owner_step['id']}/decision",
+                       out, write=True, label="contracts_owner_step_as_owner",
+                       payload={"decision": "Approved", "comment": f"{TAG} owner approval"})
+        if isinstance(decided, dict):
+            _check(c, out, owner, "contract status after the owner step", "PendingApproval",
+                   decided.get("status"), "one step approved, the review is still open")
+    if review_step.get("id"):
+        _try(c, ops, "POST", f"/api/contracts/{cid}/approvals/{review_step['id']}/decision", out,
+             write=True, label="contracts_review_step_as_ops",
+             payload={"decision": "Approved", "comment": f"{TAG} internal review"})
+    client_step = steps.get("ClientApproval") or {}
+    if client_step.get("id"):
+        _try(c, ops, "POST", f"/api/contracts/{cid}/approvals/{client_step['id']}/decision", out,
+             write=True, want=403, label="contracts_client_step_as_staff",
+             payload={"decision": "Approved", "comment": f"{TAG} staff cannot sign for the client"},
+             note="the client approves by signing, never by a staff decision")
+
+    # activation is gated on the client signature, so it is refused before the sign
+    _try(c, ops, "POST", f"/api/contracts/{cid}/activate", out, write=True, want=409,
+         label="contracts_activate_before_sign",
+         note="activation requires the client's own e-signature")
+
+    link = _try(c, ops, "POST", f"/api/contracts/{cid}/client-sign-link", out, write=True,
+                label="contracts_sign_link")
+    token = (link or {}).get("token") if isinstance(link, dict) else None
+    if token:
+        # the client opens the link and signs: no login, the token is the credential
+        _try(c, None, "GET", f"/api/public/contracts/{token}", out, label="contracts_public_view")
+        signed = _try(c, None, "POST", f"/api/public/contracts/{token}/sign", out, write=True,
+                      label="contracts_client_sign",
+                      payload={"signerName": f"{TAG} client signer", "consent": True,
+                               "comment": f"{TAG} signed by the client"})
+        if isinstance(signed, dict):
+            _check(c, out, None, "contract status after the client signs", "Signed",
+                   signed.get("status"), "every step approved plus the client signature")
+            _check(c, out, None, "client signer recorded", True,
+                   bool(signed.get("clientSignedByName")), "the signature keeps the signer's name")
+    else:
+        out["skipped"].append("no client sign token came back, so the signing leg was not driven")
+
+    activated = _try(c, ops, "POST", f"/api/contracts/{cid}/activate", out, write=True,
+                     label="contracts_activate")
+    if isinstance(activated, dict):
+        _check(c, out, ops, "contract status after activate", "Active", activated.get("status"),
+               "activation is the agency's last step")
+        _check(c, out, ops, "contract end date set on activate", True,
+               bool(activated.get("endDate")), "an active contract carries its cycle end")
+
+    # the client sees the same contract in the portal, and may not read the agency side
+    if client:
+        rows = _try(c, client, "GET", "/api/contracts/portal/contracts", out,
+                    want=(200, 403), label="contracts_portal_list")
+        if isinstance(rows, list):
+            _check(c, out, client, "the client portal lists the contract just signed", True,
+                   any(str(r.get("id")) == str(cid) for r in rows),
+                   "the portal list is the client's own contracts")
+        _try(c, client, "GET", "/api/contracts", out, want=403, label="contracts_agency_list_as_client",
+             note="the agency-side contract workflow is not the client's to read")
+
+    # a second, disposable draft: the delete boundary and the invoice guard
+    draft = _try(c, ops, "POST", "/api/contracts", out, write=True, label="contracts_create_draft",
+                 payload={"clientAccountId": account, "name": f"{MARK}draft-{random.randint(100, 999)}",
+                          "type": "ProjectBased", "value": 12000, "currency": c.currency,
+                          "cycle": "Monthly", "renewalProb": "Low",
+                          "requireOwnerApproval": False, "requireClientApproval": False,
+                          "requireLegalApproval": False, "notes": f"{TAG} disposable draft"})
+    did = (draft or {}).get("id") if isinstance(draft, dict) else None
+    if did:
+        _try(c, ops, "POST", f"/api/contracts/{did}/generate-invoice", out, write=True, want=409,
+             label="contracts_invoice_on_draft",
+             note="only an active contract can be invoiced")
+        _try(c, ops, "DELETE", f"/api/contracts/{did}", out, write=True, want=403,
+             label="contracts_delete_as_ops",
+             note="contracts.delete is not part of the operations role")
+        _try(c, owner, "DELETE", f"/api/contracts/{did}", out, write=True,
+             label="contracts_delete_as_owner")
+
+    # re-submitting a contract that already left draft is refused, not silently re-run
+    _try(c, ops, "POST", f"/api/contracts/{cid}/submit", out, write=True, want=409,
+         label="contracts_resubmit_active")
+    _try(c, ops, "GET", "/api/contracts/renewals", out, label="contracts_renewals")
+    out["skipped"].append("contract-to-invoice is not asserted: the invoice the contract generates "
+                          "is created in the platform Billing module (subscription invoices), not in "
+                          "Finance as a client invoice, so the harness does not write one")
+    return out
+
+
+def episode_ai(c: "Company", run_start: str) -> dict:
+    """The AI action layer, exercised as the roles that use it.
+
+    The catalog an assistant may use is filtered by the caller's own permissions, a
+    mutating action becomes a pending preview that only its requester can confirm, the
+    confirm writes through the module's own service, and the audit trail is the owner's
+    alone. The dev manual-plan box replaces where the completion text comes from, so the
+    whole path runs with no model and no provider credit.
+    """
+    out = {"module": "ai", "company": c.name, "expectations": [], "skipped": [], "roles": []}
+    owner = c.personas[0]["email"]
+    ops = _persona_by_role(c, "Operations Manager")
+    pm = _persona_by_role(c, "Project Manager")
+    client = _persona_by_role(c, "Client")
+    if not ops:
+        out["skipped"].append("this scenario has no Operations Manager, the role that holds contracts.create")
+        return out
+    _note_roles(c, out, [ops, pm, owner])
+    account = None
+    if client:
+        me = _try(c, client, "GET", "/api/crm/client-portal/me", out, label="ai_portal_me")
+        account = (me or {}).get("clientAccountId") if isinstance(me, dict) else None
+    if not account:
+        account = c.ensure_active_client(owner, None)
+
+    catalog = _try(c, ops, "GET", "/api/ai/actions", out, label="ai_actions_as_ops")
+    if isinstance(catalog, list):
+        keys = [str(a.get("key")) for a in catalog]
+        _check(c, out, ops, "the catalog offers the contracts actions to a role that holds them",
+               True, "contracts.create" in keys, f"catalog size {len(keys)}")
+        _check(c, out, ops, "a mutating action is marked mutating", True,
+               bool([a for a in catalog if a.get("key") == "contracts.create" and a.get("mutating")]))
+    narrow = _try(c, pm, "GET", "/api/ai/actions", out, label="ai_actions_as_pm")
+    if isinstance(narrow, list):
+        offered = [str(a.get("key")) for a in narrow]
+        _check(c, out, pm, "a role without contracts.view is not offered any contracts action",
+               [], [k for k in offered if k.startswith("contracts.")],
+               f"catalog size {len(offered)}")
+    _try(c, ops, "GET", "/api/ai/pending", out, label="ai_pending")
+    _try(c, ops, "GET", "/api/ai/morning-brief", out, label="ai_morning_brief")
+    _try(c, ops, "GET", "/api/ai/audit", out, want=403, label="ai_audit_as_ops",
+         note="the audit trail is the agency owner's alone")
+    _try(c, owner, "GET", "/api/ai/audit", out, label="ai_audit_as_owner")
+
+    # the dev box that pastes a hand-written plan instead of calling a model. Off it answers
+    # 404 and the pending path needs a provider; on, the whole action layer can be driven with
+    # no model. Which of the two this server is, is recorded rather than judged: this is the
+    # test server, so having the dev box open may be deliberate.
+    dev = _try(c, ops, "GET", "/api/ai/dev/manual-plan", out, want=(200, 404),
+               label="ai_dev_manual_plan_state")
+    if isinstance(dev, dict) and dev.get("enabled"):
+        out.setdefault("notes", []).append(
+            "the dev manual-plan box is ON on this server (Ai:DevManualPlan:Enabled), so a "
+            "signed-in member can hand the assistant a written plan instead of a model's answer; "
+            "the action's own permission checks still run")
+    if not isinstance(dev, dict) or not dev.get("enabled"):
+        out["skipped"].append("the dev manual-plan box is off, so the pending-action path needs a "
+                              "model provider and was not driven")
+        return out
+
+    name = f"{MARK}assistant-{random.randint(1000, 9999)}"
+    plan = json.dumps([{"action": "contracts.create",
+                        "parameters": {"clientId": account, "name": name, "value": 15000,
+                                       "currency": c.currency, "type": "Retainer",
+                                       "cycle": "Monthly",
+                                       "notes": f"{TAG} created through the assistant"}}])
+    proposed = _try(c, ops, "POST", "/api/ai/dev/manual-plan", out, write=True,
+                    label="ai_plan_as_ops",
+                    payload={"plan": plan, "message": f"{TAG} draft a contract"})
+    pending = (proposed or {}).get("pendingAction") if isinstance(proposed, dict) else None
+    if isinstance(proposed, dict):
+        _check(c, out, ops, "a mutating action comes back as a proposal, not a write",
+               "action_proposal", proposed.get("replyType"))
+    pid = (pending or {}).get("id")
+    if not pid:
+        out["skipped"].append("the plan produced no pending action, so the confirm path was not driven")
+        return out
+    _check(c, out, ops, "the proposal names the action it would run", "contracts.create",
+           (pending or {}).get("actionKey"))
+    _check(c, out, ops, "the proposal waits for a confirm", "Pending",
+           str((pending or {}).get("status") or ""))
+
+    # a role that does not hold contracts.create cannot turn the same plan into a proposal
+    rejected = _try(c, pm, "POST", "/api/ai/dev/manual-plan", out, label="ai_plan_as_pm",
+                    payload={"plan": plan, "message": f"{TAG} pm tries the same action"})
+    if isinstance(rejected, dict):
+        _check(c, out, pm, "a role without the action's permission gets no proposal", None,
+               rejected.get("pendingAction"),
+               "the catalog is filtered by the caller's own permissions")
+
+    confirmed = _try(c, ops, "POST", f"/api/ai/pending/{pid}/confirm", out, write=True,
+                     payload={}, label="ai_confirm_as_ops")
+    if isinstance(confirmed, dict):
+        _check(c, out, ops, "the confirm reports the action as executed", "Executed",
+               str(confirmed.get("status") or ""))
+
+    listed = _try(c, ops, "GET", "/api/contracts", out, label="ai_contract_written")
+    if isinstance(listed, dict):
+        rows = listed.get("contracts") or []
+        _check(c, out, ops, "the confirmed action wrote a real contract", True,
+               any(str(r.get("name")) == name for r in rows),
+               "the assistant executes through the module's own service")
+    audit = _try(c, owner, "GET", "/api/ai/audit?pageSize=20", out, label="ai_audit_after_confirm")
+    if isinstance(audit, dict):
+        rows = audit.get("items") or []
+        _check(c, out, owner, "the executed action lands in the audit trail", True,
+               any(str(r.get("actionKey")) == "contracts.create" for r in rows),
+               f"{len(rows)} audit row(s) in this page")
+    out["skipped"].append("left behind by this module: the pending action, its chat turn and the "
+                          "audit rows have no delete endpoint")
+    return out
+
+
+def episode_admin(c: "Company", run_start: str) -> dict:
+    """The platform admin surface: the SystemAdmin's, and refused to an agency owner.
+
+    The state change is a SIM-named feature flag: created, listed, evaluated for a
+    caller, then deleted, so the platform is left exactly as it was found.
+    """
+    out = {"module": "admin", "company": c.name, "expectations": [], "skipped": [],
+           "roles": [], "notes": []}
+    owner = c.personas[0]["email"]
+    _note_roles(c, out, [owner])
+    # no agency role holds a platform permission, so the owner is refused, not redirected
+    _try(c, owner, "GET", "/api/admin/system-settings", out, want=403,
+         label="admin_settings_as_owner",
+         note="platform settings need a platform permission, which no agency role holds")
+    _try(c, owner, "GET", "/api/admin/feature-flags", out, want=403, label="admin_flags_as_owner")
+    token, why = _platform_token(c)
+    if not token:
+        out["skipped"].append(why)
+        return out
+    out["roles"].append("SystemAdmin")
+    _try(c, None, "GET", "/api/admin/system-settings", out, platform_token=token,
+         label="admin_settings")
+    _try(c, None, "GET", "/api/admin/platform/dashboard/sections", out, platform_token=token,
+         label="admin_dashboard")
+    _try(c, None, "GET", "/api/admin/feature-flags/catalog", out, platform_token=token,
+         label="admin_flag_catalog")
+
+    key = f"sim.episode.flag.{random.randint(1000, 9999)}"
+    created = _try(c, None, "POST", "/api/admin/feature-flags", out, platform_token=token,
+                   write=True, label="admin_flag_create",
+                   payload={"key": key, "name": f"{MARK}episode flag",
+                            "description": f"{TAG} episode flag, removed at the end of the episode",
+                            "module": None, "type": None})
+    fid = (created or {}).get("id") if isinstance(created, dict) else None
+    if not fid:
+        out["skipped"].append("the feature flag could not be created, so its lifecycle was not driven")
+        return out
+    listed = _try(c, None, "GET", f"/api/admin/feature-flags?search={key}", out,
+                  platform_token=token, label="admin_flag_listed")
+    if isinstance(listed, dict):
+        _check(c, out, None, "the new flag is listed", True,
+               any(str(r.get("key")) == key for r in (listed.get("items") or [])),
+               f"{listed.get('total')} row(s) matched")
+    evaluated = _try(c, None, "GET", "/api/feature-flags/evaluate", out, platform_token=token,
+                     label="admin_flag_evaluated")
+    if isinstance(evaluated, dict):
+        _check(c, out, None, "the new flag is part of what a caller evaluates", True,
+               key in evaluated, f"{len(evaluated)} flag(s) evaluated")
+    _try(c, None, "DELETE", f"/api/admin/feature-flags/{fid}", out, platform_token=token,
+         write=True, want=(200, 204), label="admin_flag_delete")
+    gone = _try(c, None, "GET", f"/api/admin/feature-flags?search={key}", out,
+                platform_token=token, label="admin_flag_gone")
+    if isinstance(gone, dict):
+        _check(c, out, None, "the flag is gone once the episode deletes it", 0,
+               len(gone.get("items") or []), "the episode leaves no flag behind")
+    out["skipped"].append("not covered by policy: creating a platform announcement, changing an AI "
+                          "provider or sending a test email all reach real infrastructure, so only "
+                          "the settings read, the dashboard and the flag lifecycle are driven")
+    return out
+
+
+def episode_platformsecurity(c: "Company", run_start: str) -> dict:
+    """The security centre, incidents, compliance and access governance: SystemAdmin only.
+
+    The state change is the security settings save: the same settings are written back
+    with the version the read returned, so the platform's policy is unchanged while the
+    settings history gains one entry that proves the save path works.
+    """
+    out = {"module": "platformsecurity", "company": c.name, "expectations": [], "skipped": [],
+           "roles": [], "notes": []}
+    owner = c.personas[0]["email"]
+    _note_roles(c, out, [owner])
+    _try(c, owner, "GET", "/api/platform-security/health", out, want=403,
+         label="security_health_as_owner",
+         note="the security centre is a platform surface; an agency owner has no platform role")
+    token, why = _platform_token(c)
+    if not token:
+        out["skipped"].append(why)
+        return out
+    out["roles"].append("SystemAdmin")
+    health = _try(c, None, "GET", "/api/platform-security/health", out, platform_token=token,
+                  label="security_health")
+    if isinstance(health, dict):
+        _check(c, out, None, "the security centre reports a score and a threat count", True,
+               health.get("securityScore") is not None and "activeThreats" in health)
+    _try(c, None, "GET", "/api/platform-security/incidents", out, platform_token=token,
+         label="security_incidents")
+    _try(c, None, "GET", "/api/platform-security/compliance/overview", out, platform_token=token,
+         label="security_compliance")
+    _try(c, None, "GET", "/api/platform-security/governance/summary", out, platform_token=token,
+         label="security_governance")
+    _try(c, None, "GET", "/api/platform-security/settings/geo-status", out, platform_token=token,
+         label="security_geo_status")
+
+    before = _try(c, None, "GET", "/api/platform-security/settings", out, platform_token=token,
+                  label="security_settings_read")
+    history = _try(c, None, "GET", "/api/platform-security/settings/history?page=1&pageSize=1", out,
+                   platform_token=token, label="security_history_before")
+    snap = before if isinstance(before, dict) else {}
+    if not snap.get("settings") or not snap.get("version"):
+        out["skipped"].append("the security settings read returned no settings/version, so the save "
+                              "path was not driven")
+        return out
+    # the save path is driven with the version the read returned and the settings unchanged,
+    # so the platform's live policy is not altered; the concurrency guard is asserted by
+    # sending the same body with a version that is not the current one
+    _try(c, None, "PUT", "/api/platform-security/settings", out, platform_token=token,
+         write=True, label="security_settings_save",
+         payload={"settings": snap["settings"], "expectedVersion": snap["version"]})
+    _try(c, None, "PUT", "/api/platform-security/settings", out, platform_token=token, want=409,
+         label="security_settings_stale_version",
+         payload={"settings": snap["settings"],
+                  "expectedVersion": "11111111-1111-1111-1111-111111111111"},
+         note="a save that names a version other than the current one is refused, never applied")
+    after = _try(c, None, "GET", "/api/platform-security/settings", out, platform_token=token,
+                 label="security_settings_unchanged")
+    if isinstance(after, dict) and isinstance(snap.get("settings"), dict):
+        _check(c, out, None, "the refused save left the stored policy untouched",
+               snap.get("version"), after.get("version"),
+               "the version is the identity of the stored policy")
+    out["skipped"].append("not covered: changing a security setting for real (it alters the live "
+                          "policy), incident comments/assignment (needs an incident) and compliance "
+                          "report generation (writes a report row with no delete endpoint)")
+    return out
+
+
+def episode_campaign(c: "Company", run_start: str) -> dict:
+    """Campaigns, run as the roles the module answers to.
+
+    Only the Owner holds Campaigns.Manage on this dataset, so the Owner drives the
+    campaign and a Project Manager, who holds no Campaigns.* key at all, is refused on
+    both the list and the create. The state change is a SIM-named campaign moved from
+    Planning to Running with a metric captured against it, then archived so it leaves
+    the active views.
+    """
+    out = {"module": "campaign", "company": c.name, "expectations": [], "skipped": [],
+           "roles": [], "notes": []}
+    owner = c.personas[0]["email"]
+    pm = _persona_by_role(c, "Project Manager")
+    _note_roles(c, out, [owner, pm])
+    projects = _try(c, owner, "GET", "/api/projects", out, label="campaign_projects")
+    rows = (projects or {}).get("projects") or [] if isinstance(projects, dict) else []
+    row = next((p for p in rows if p.get("clientAccountId")), None)
+    if not row:
+        out["skipped"].append("no project with a client to hang a campaign on")
+        return out
+    if pm:
+        _try(c, pm, "GET", "/api/campaigns", out, want=403, label="campaigns_list_as_pm",
+             note="a Project Manager holds no Campaigns.View, so the list is refused")
+    today = datetime.now(UTC).date()
+    created = _try(c, owner, "POST", "/api/campaigns", out, write=True, label="campaign_create",
+                   payload={"name": f"{MARK}campaign-{random.randint(1000, 9999)}",
+                            "description": f"{TAG} episode campaign",
+                            "clientAccountId": row.get("clientAccountId"),
+                            "projectId": row.get("id"), "platform": "Facebook",
+                            "type": "Awareness", "budget": 5000, "currency": c.currency,
+                            "startDate": f"{today}T00:00:00Z",
+                            "endDate": f"{today + timedelta(days=30)}T00:00:00Z"})
+    cid = (created or {}).get("id") if isinstance(created, dict) else None
+    if not cid:
+        out["skipped"].append("the campaign could not be created, so its lifecycle was not driven")
+        return out
+    _check(c, out, owner, "a new campaign starts in Planning", "Planning",
+           created.get("status"))
+    if pm:
+        _try(c, pm, "POST", "/api/campaigns", out, write=True, want=403,
+             label="campaign_create_as_pm",
+             payload={"name": f"{MARK}pm-campaign", "clientAccountId": row.get("clientAccountId"),
+                      "projectId": row.get("id"), "platform": "Facebook", "budget": 1000,
+                      "currency": c.currency})
+    _try(c, owner, "POST", f"/api/campaigns/{cid}/status", out, payload="Running", write=True,
+         want=(200, 204), label="campaign_set_status")
+    after = _try(c, owner, "GET", f"/api/campaigns/{cid}", out, label="campaign_readback")
+    if isinstance(after, dict):
+        _check(c, out, owner, "the status change is what the campaign reports", "Running",
+               after.get("status"))
+    _try(c, owner, "POST", f"/api/campaigns/{cid}/metrics", out, write=True, want=(200, 201),
+         label="campaign_metric", payload={"reach": 12000, "engagement": 900, "clicks": 240,
+                                           "leads": 18, "conversions": 4, "spend": 250,
+                                           "revenue": 900})
+    metrics = _try(c, owner, "GET", f"/api/campaigns/{cid}/metrics", out, label="campaign_metrics")
+    if metrics is not None:
+        _check(c, out, owner, "the captured metric is on the campaign", True,
+               bool(metrics), "the metrics read returns what the capture wrote")
+    _try(c, owner, "POST", f"/api/campaigns/{cid}/status", out, payload="Archived", write=True,
+         want=(200, 204), label="campaign_archive")
+    archived = _try(c, owner, "GET", f"/api/campaigns/{cid}", out, label="campaign_archived_readback")
+    if isinstance(archived, dict):
+        _check(c, out, owner, "the archived campaign says so", "Archived", archived.get("status"))
+    out["skipped"].append("not covered: the CSV metric import (it would write rows with no delete "
+                          "endpoint) and campaign deletion, which the API does not offer; a SIM "
+                          "campaign is archived by reset instead")
     return out
 
 
 MODULE_EPISODES = {"portal": episode_portal, "billing": episode_billing,
-                   "notifications": episode_notifications, "hr": episode_hr}
+                   "notifications": episode_notifications, "hr": episode_hr,
+                   "contracts": episode_contracts,
+                   "ai": episode_ai,
+                   "admin": episode_admin, "platformsecurity": episode_platformsecurity,
+                   "campaign": episode_campaign}
 
 
 # ---------------------------------------------------------------------------
@@ -1732,6 +2291,32 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
     w = warmup(api)
     info = {"mode": "live", "cairo_time": moment.isoformat(), "weight": round(weight, 3),
             "warmup_ms": w["ms"], "cold_start": w["cold"]}
+    # --only-modules: these episodes against the companies given, with no mix and no
+    # stories. It exists so one episode can be proven on its own before it joins the
+    # hourly rotation; the hourly run never sets it.
+    only = [s.strip() for s in (getattr(args, "only_modules", "") or "").split(",") if s.strip()]
+    if only:
+        info["module_mode"] = "only"
+        info["only_modules"] = only
+        REC.max_requests = 10 ** 6
+        module_out = []
+        for c in companies:
+            if not c.ready:
+                c.connect()
+            for name in only:
+                if name not in MODULE_EPISODES:
+                    module_out.append({"module": name, "company": c.name, "expectations": [],
+                                       "roles": [], "skipped": [f"unknown module {name!r}"]})
+                    continue
+                try:
+                    module_out.append(MODULE_EPISODES[name](c, run_start))
+                except Exception as e:  # noqa: BLE001
+                    module_out.append({"module": name, "company": c.name, "expectations": [],
+                                       "roles": [], "skipped": [
+                                           f"harness error: {type(e).__name__}: {e}"]})
+        info["modules"] = module_out
+        info["findings"] = list(FINDINGS)
+        return info
     # the burst never idles: the floor below keeps the quiet hours cheap while
     # the curve still lifts the busy ones
     n_before = len(REC.events)
@@ -3039,7 +3624,8 @@ def mode_reset(api: Api, companies: list[Company], args) -> dict:
         p = c.personas[0]
         removed = {"tasks_archived": 0, "projects_archived": 0, "content_deleted": 0,
                    "time_entries_deleted": 0, "invoices_cancelled": 0, "leads_deleted": 0,
-                   "clients_archived": 0, "errors": 0, "left_behind": []}
+                   "clients_archived": 0, "contracts_deleted": 0, "contracts_cancelled": 0, "campaigns_archived": 0,
+                   "errors": 0, "left_behind": []}
         # tasks
         out = c.call(p["email"], "GET", "/api/tasks", label="reset_tasks") or {}
         for t in out.get("tasks", []):
@@ -3067,6 +3653,42 @@ def mode_reset(api: Api, companies: list[Company], args) -> dict:
                         removed["content_deleted"] += 1
                     except SimError:
                         removed["errors"] += 1
+        # campaigns: the API has no delete, so a SIM campaign is archived out of the active views
+        try:
+            for row in (c.call(p["email"], "GET", "/api/campaigns", label="reset_campaigns") or []):
+                if not str(row.get("name") or "").startswith(MARK):
+                    continue
+                if str(row.get("status")) == "Archived":
+                    continue
+                try:
+                    c.call(p["email"], "POST", f"/api/campaigns/{row['id']}/status",
+                           "Archived", write=True, label="reset_campaign", soft=True)
+                    removed["campaigns_archived"] += 1
+                except SimError:
+                    removed["errors"] += 1
+        except SimError:
+            removed["errors"] += 1
+        # contracts: a draft is deleted, anything the episode drove to Active can only be
+        # terminated (the API keeps contracts as history, like invoices)
+        try:
+            listed = c.call(p["email"], "GET", "/api/contracts", label="reset_contracts") or {}
+            for row in (listed.get("contracts") or []):
+                if not str(row.get("name") or "").startswith(MARK):
+                    continue
+                status = str(row.get("status") or "")
+                try:
+                    if status == "Draft":
+                        c.call(p["email"], "DELETE", f"/api/contracts/{row['id']}", write=True,
+                               label="reset_contract")
+                        removed["contracts_deleted"] += 1
+                    elif status in ("PendingApproval", "Signed", "Active"):
+                        c.call(p["email"], "POST", f"/api/contracts/{row['id']}/terminate",
+                               {"reason": f"{TAG} reset"}, write=True, label="reset_contract", soft=True)
+                        removed["contracts_cancelled"] += 1
+                except SimError:
+                    removed["errors"] += 1
+        except SimError:
+            removed["errors"] += 1
         # time entries
         for e in (c.call(p["email"], "GET", "/api/timetracking/entries", label="reset_time") or []):
             if TAG in str(e.get("description") or ""):
@@ -3094,6 +3716,8 @@ def mode_reset(api: Api, companies: list[Company], args) -> dict:
                     removed["errors"] += 1
         removed["left_behind"] = ["expenses (no delete endpoint)",
                                   "paid invoices (kept as financial history)",
+                                  "cancelled contracts (kept as history, like invoices)",
+                                  "archived campaigns (no delete endpoint)",
                                   "archived tasks/projects (soft-archived by the API)"]
         report["companies"].append({"company": c.name, **removed})
     # the signup leg leaves an owner and an agency the API cannot delete itself
@@ -3924,7 +4548,7 @@ def run_report_markdown(info: dict, counts: dict | None = None,
         lines.append(f"| {mod} | {m['requests']} | {m['writes']} | {m['errors']} |")
     lines.append("")
     if info.get("modules"):
-        lines.append("## Module coverage (client portal, billing, notifications, hr)")
+        lines.append("## Module coverage")
         lines.append("")
         pairs = [e for m in info["modules"] for e in (m.get("expectations") or [])]
         bad = [e for e in pairs if e["verdict"] != "ok"]
@@ -3934,6 +4558,9 @@ def run_report_markdown(info: dict, counts: dict | None = None,
             lines.append("")
             lines.append(f"### {m['module']} - {m['company']}")
             lines.append("")
+            if m.get("roles"):
+                lines.append(f"roles: {', '.join(m['roles'])}")
+                lines.append("")
             if m.get("expectations"):
                 lines.append("| endpoint | role | expected | got | verdict |")
                 lines.append("|---|---|---|---|---|")
@@ -3942,6 +4569,8 @@ def run_report_markdown(info: dict, counts: dict | None = None,
                     want = "/".join(str(w) for w in want) if isinstance(want, tuple) else str(want)
                     lines.append(f"| {e['endpoint']} | {e.get('role', '')} | {want} | "
                                  f"{e['got']} | {e['verdict']} |")
+            for note in m.get("notes") or []:
+                lines.append(f"- note: {note}")
             for note in m.get("skipped") or []:
                 lines.append(f"- not covered: {note}")
         lines.append("")
@@ -4235,6 +4864,9 @@ def main(argv: list[str]) -> int:
                     default=os.environ.get("SIM_MODULES", "rotate"),
                     help="live mode: off, rotate (one module per company per run) or "
                          "all (every module for every company the run drives)")
+    ap.add_argument("--only-modules", default=os.environ.get("SIM_ONLY_MODULES", ""),
+                    help="live mode: run only these module episodes (comma-separated), with no "
+                         "mix and no stories, so one episode can be proven on its own")
     ap.add_argument("--print-markdown", action="store_true")
     ap.add_argument("--out", default="", help="write the run JSON here")
     args = ap.parse_args(argv)
