@@ -1,22 +1,22 @@
 ## What happened
 
 ```
-13:11:22  system signed in
-13:11:23  system loaded their workspace context
-13:11:24  Owner owner read GET /api/tenant/agencies/{id}/team-members
-13:11:25  Owner owner read GET /api/tenant/agencies/{id}/team-members
-13:11:25  Karim Nasser (Owner) listed the people in the workspace
-13:11:26  Karim Nasser (Owner) opened the client list
-13:11:27  system signed in
-13:11:27  Staff AccountManager (Account Manager) wrote POST /api/crm/clients SIM-client-1157
-13:11:28  Staff AccountManager (Account Manager) read GET /api/crm/clients
-13:11:29  Staff AccountManager (Account Manager) wrote PUT /api/crm/clients/{id}
-13:11:29  Staff AccountManager (Account Manager) wrote POST /api/crm/clients/{id}/archive
-13:11:30  Staff AccountManager (Account Manager) read GET /api/crm/clients
-13:11:31  Staff AccountManager (Account Manager) wrote POST /api/crm/clients/{id}/restore
-13:11:31  Staff AccountManager (Account Manager) wrote POST /api/crm/leads SIM-lead-5670
-13:11:32  Staff AccountManager (Account Manager) wrote POST /api/crm/leads/{id}/stage
-13:11:50  Staff AccountManager (Account Manager) wrote DELETE /api/crm/leads/{id}
-13:11:51  system signed in
-13:11:52  Staff Designer (Designer) read GET /api/crm/clients  -> FAILED 403 FORBIDDEN {"error":"FORBIDDEN","permissions":["clients.view"]}
+13:12:16  system signed in
+13:12:16  system loaded their workspace context
+13:12:18  Owner owner read GET /api/tenant/agencies/{id}/team-members
+13:12:18  Owner owner read GET /api/tenant/agencies/{id}/team-members
+13:12:19  Karim Nasser (Owner) listed the people in the workspace
+13:12:20  Karim Nasser (Owner) opened the client list
+13:12:21  Karim Nasser (Owner) read GET /api/crm/clients
+13:12:21  system signed in
+13:12:22  Staff ProjectManager (Project Manager) wrote POST /api/projects SIM-project-4692
+13:12:23  Staff ProjectManager (Project Manager) read GET /api/projects
+13:12:24  Staff ProjectManager (Project Manager) wrote POST /api/projects/{id}/members
+13:12:24  Staff ProjectManager (Project Manager) read GET /api/projects/{id}/members
+13:12:25  Staff ProjectManager (Project Manager) wrote DELETE /api/projects/{id}/members/{id}
+13:12:25  Staff ProjectManager (Project Manager) read GET /api/projects/{id}/members
+13:12:26  Staff ProjectManager (Project Manager) wrote POST /api/projects/{id}/milestones SIM-milestone
+13:12:27  Staff ProjectManager (Project Manager) wrote POST /api/projects/{id}/milestones/{id}/complete
+13:12:27  system signed in
+13:12:28  Staff AccountManager (Account Manager) wrote POST /api/projects SIM-not-allowed  -> FAILED 403 FORBIDDEN {"error":"FORBIDDEN","message":"Your role does not allow this action.","permission":"projects.create"}
 ```

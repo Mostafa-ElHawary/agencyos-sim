@@ -1276,13 +1276,13 @@ def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> i
 # coverage.
 MODULE_NAMES = ("contracts", "ai", "admin", "platformsecurity", "campaign",
                 "collaboration", "operations", "resource",
-                "portal", "billing", "notifications", "hr", "hrself", "finance", "crm")
+                "portal", "billing", "notifications", "hr", "hrself", "finance", "crm", "projects")
 # requests one episode costs per company, measured, used to raise the budget
 # floor so module coverage never starves the mix it was added to
 MODULE_COST = {"contracts": 33, "ai": 16, "admin": 12, "platformsecurity": 14,
                "campaign": 12, "collaboration": 10, "operations": 32, "resource": 24,
                "portal": 10, "billing": 12, "notifications": 7, "hr": 11, "hrself": 18,
-               "finance": 12, "crm": 16}
+               "finance": 12, "crm": 16, "projects": 20}
 # the writes that must leave a notification behind, so the assertion does not
 # count a settings change or a portal comment as one that should have
 NOTIFY_LABELS = {"create_project", "create_task", "create_content", "create_invoice",
@@ -2751,6 +2751,93 @@ def episode_crm(c: "Company", run_start: str) -> dict:
     return out
 
 
+def episode_projects(c: "Company", run_start: str) -> dict:
+    """Projects: the project a Project Manager owns, and who may write to it.
+
+    The Project Manager holds projects.create, so they create the project, put a member on it,
+    take them off again, and carry a milestone from Upcoming to Completed. An Account Manager
+    and a Designer hold projects.view only, so both are refused the write paths. The project
+    carries the SIM tag, which is what reset matches to archive it.
+    """
+    out = {"module": "projects", "company": c.name, "expectations": [], "skipped": [],
+           "roles": [], "notes": []}
+    owner = c.personas[0]["email"]
+    pm = _persona_by_role(c, "Project Manager")
+    viewer = _persona_by_role(c, "Account Manager") or _persona_by_role(c, "Designer")
+    member = _persona_by_role(c, "Designer") or _persona_by_role(c, "Copywriter")
+    if not pm:
+        out["skipped"].append("this company has no Project Manager, the role that creates projects")
+        return out
+    _note_roles(c, out, [pm, owner, viewer] if viewer else [pm, owner])
+    clients = _try(c, owner, "GET", "/api/crm/clients", out, label="projects_clients")
+    rows = (clients if isinstance(clients, list)
+            else (clients or {}).get("clients") or (clients or {}).get("items") or [])
+    client = next((r for r in rows if isinstance(r, dict) and r.get("id")), None)
+    if not client:
+        out["skipped"].append("no client account to hang a project on")
+        return out
+    today = datetime.now(UTC).date()
+    proj = _try(c, pm, "POST", "/api/projects", out, write=True, label="projects_create",
+                payload={"name": f"{MARK}project-{random.randint(1000, 9999)}",
+                         "clientAccountId": client.get("id"), "contractId": None,
+                         "type": "Custom", "priority": "Medium", "budget": 5000,
+                         "estimatedCost": None, "currency": c.currency,
+                         "startDate": f"{today}T00:00:00Z",
+                         "endDate": f"{today + timedelta(days=30)}T00:00:00Z",
+                         "managerUserId": str(c.user_id(pm)), "description": f"{TAG} episode project",
+                         "tags": TAG})
+    pid = (proj or {}).get("id") if isinstance(proj, dict) else None
+    if not pid:
+        out["skipped"].append("the project could not be created, so its members were not driven")
+        return out
+    listed = _try(c, pm, "GET", "/api/projects", out, label="projects_list")
+    prows = (listed or {}).get("projects") or [] if isinstance(listed, dict) else []
+    _check(c, out, pm, "the new project is in the agency's project list", True,
+           any(isinstance(r, dict) and str(r.get("id")) == str(pid) for r in prows))
+    if member:
+        _try(c, pm, "POST", f"/api/projects/{pid}/members", out, write=True, want=(200, 201),
+             label="projects_member_add",
+             payload={"userId": str(c.user_id(member)), "role": "Contributor", "department": None})
+        members = _try(c, pm, "GET", f"/api/projects/{pid}/members", out, label="projects_members")
+        mrows = members if isinstance(members, list) else (members or {}).get("members") or []
+        mrow = next((m for m in mrows if isinstance(m, dict)
+                     and str(m.get("userId")) == str(c.user_id(member))), None)
+        _check(c, out, pm, "the added member is on the project", True, bool(mrow))
+        if mrow:
+            _try(c, pm, "DELETE", f"/api/projects/{pid}/members/{mrow.get('id')}", out, write=True,
+                 want=(200, 204), label="projects_member_remove")
+            after = _try(c, pm, "GET", f"/api/projects/{pid}/members", out, label="projects_members_after")
+            arows = after if isinstance(after, list) else (after or {}).get("members") or []
+            _check(c, out, pm, "the removed member is off the project", True,
+                   not any(isinstance(m, dict) and str(m.get("userId")) == str(c.user_id(member))
+                           for m in arows))
+    ms = _try(c, pm, "POST", f"/api/projects/{pid}/milestones", out, write=True,
+              want=(200, 201), label="projects_milestone",
+              payload={"name": f"{MARK}milestone", "targetDate": f"{today + timedelta(days=7)}T00:00:00Z"})
+    mid = (ms or {}).get("id") if isinstance(ms, dict) else None
+    if mid:
+        _check(c, out, pm, "a new milestone starts Upcoming", "Upcoming", ms.get("status"))
+        done = _try(c, pm, "POST", f"/api/projects/{pid}/milestones/{mid}/complete", out, write=True,
+                    want=(200, 204), label="projects_milestone_complete",
+                    payload={"completedAt": None})
+        if isinstance(done, dict) and done.get("status"):
+            _check(c, out, pm, "completing the milestone says so", "Completed", done.get("status"))
+        else:
+            detail = _try(c, pm, "GET", f"/api/projects/{pid}", out, label="projects_detail")
+            dm = next((m for m in ((detail or {}).get("milestones") or [])
+                       if isinstance(m, dict) and str(m.get("id")) == str(mid)), None) if isinstance(detail, dict) else None
+            if dm:
+                _check(c, out, pm, "completing the milestone says so", "Completed", dm.get("status"))
+    if viewer:
+        _try(c, viewer, "POST", "/api/projects", out, write=True, want=403,
+             label="projects_create_refused",
+             payload={"name": f"{MARK}not-allowed", "clientAccountId": client.get("id"),
+                      "budget": 100, "currency": c.currency})
+    out["notes"].append("the project carries the SIM tag, so reset archives it; its members and "
+                        "milestones go with it")
+    return out
+
+
 MODULE_EPISODES = {"portal": episode_portal, "billing": episode_billing,
                    "notifications": episode_notifications, "hr": episode_hr,
                    "contracts": episode_contracts,
@@ -2759,7 +2846,7 @@ MODULE_EPISODES = {"portal": episode_portal, "billing": episode_billing,
                    "campaign": episode_campaign, "hrself": episode_hrself,
                    "collaboration": episode_collaboration, "operations": episode_operations,
                    "resource": episode_resource, "finance": episode_finance,
-                   "crm": episode_crm}
+                   "crm": episode_crm, "projects": episode_projects}
 
 
 # ---------------------------------------------------------------------------
