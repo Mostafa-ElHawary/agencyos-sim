@@ -1280,7 +1280,7 @@ MODULE_NAMES = ("contracts", "ai", "admin", "platformsecurity", "campaign",
 # requests one episode costs per company, measured, used to raise the budget
 # floor so module coverage never starves the mix it was added to
 MODULE_COST = {"contracts": 33, "ai": 16, "admin": 12, "platformsecurity": 14,
-               "campaign": 12, "collaboration": 10, "operations": 10, "resource": 8,
+               "campaign": 12, "collaboration": 10, "operations": 32, "resource": 24,
                "portal": 10, "billing": 11, "notifications": 4, "hr": 9, "hrself": 18}
 # the writes that must leave a notification behind, so the assertion does not
 # count a settings change or a portal comment as one that should have
@@ -2286,13 +2286,275 @@ def episode_collaboration(c: "Company", run_start: str) -> dict:
     return out
 
 
+def episode_operations(c: "Company", run_start: str) -> dict:
+    """Operations: announcements, SOPs and OKRs, run as the roles that own them.
+
+    Everything that manages these needs operations.manage, which the Owner holds and a
+    Designer does not, so the Owner drives the three surfaces and the Designer is refused on
+    the managing routes while still being able to read their own announcement feed. Each
+    surface has its own state machine, and the episode asserts the rule as well as the
+    result: an announcement is Draft until published and can only be read once Active; an SOP
+    cannot be activated without a step and cannot be executed before it is Active; a key
+    result refuses a zero target and only the objective's owner may move its progress.
+    """
+    out = {"module": "operations", "company": c.name, "expectations": [], "skipped": [],
+           "roles": [], "notes": []}
+    owner = c.personas[0]["email"]
+    member = (_persona_by_role(c, "Designer") or _persona_by_role(c, "Copywriter")
+              or _persona_by_role(c, "General Manager"))
+    _note_roles(c, out, [owner, member])
+
+    # ---- announcements ----
+    ann = _try(c, owner, "POST", "/api/operations/announcements", out, write=True,
+               label="ops_announcement_create",
+               payload={"title": f"{MARK}announcement-{random.randint(1000, 9999)}",
+                        "message": f"{TAG} episode announcement", "priority": "High",
+                        "audienceType": "AllAgency", "audienceId": None, "publishAtUtc": None})
+    aid = (ann or {}).get("id") if isinstance(ann, dict) else None
+    if aid:
+        _check(c, out, owner, "a new announcement is a Draft", "Draft", ann.get("status"))
+        _try(c, owner, "POST", f"/api/operations/announcements/{aid}/read", out, write=True,
+             want=409, label="ops_read_before_publish_refused",
+             note="only an Active announcement can be marked read")
+        published = _try(c, owner, "POST", f"/api/operations/announcements/{aid}/publish", out,
+                         write=True, want=(200, 204), label="ops_announcement_publish")
+        if isinstance(published, dict):
+            _check(c, out, owner, "publishing makes the announcement Active", "Active",
+                   published.get("status"))
+        if member:
+            _try(c, member, "POST", f"/api/operations/announcements/{aid}/read", out, write=True,
+                 want=(200, 204), label="ops_announcement_read_as_member",
+                 note="marking read is open to the audience, not only to operations.manage")
+            _try(c, member, "GET", "/api/operations/announcements/my", out,
+                 label="ops_my_announcements_as_member")
+        _try(c, owner, "POST", f"/api/operations/announcements/{aid}/publish", out, write=True,
+             want=409, label="ops_publish_twice_refused",
+             note="only a draft or scheduled announcement can be published")
+        archived = _try(c, owner, "POST", f"/api/operations/announcements/{aid}/archive", out,
+                        write=True, want=(200, 204), label="ops_announcement_archive")
+        if isinstance(archived, dict):
+            _check(c, out, owner, "the archived announcement says so", "Archived",
+                   archived.get("status"))
+    else:
+        out["skipped"].append("the announcement could not be created, so its lifecycle was not driven")
+    if member:
+        _try(c, member, "GET", "/api/operations/announcements", out, want=403,
+             label="ops_announcements_as_member",
+             note="managing announcements needs operations.manage, which a designer does not hold")
+        _try(c, member, "POST", "/api/operations/announcements", out, write=True, want=403,
+             label="ops_announcement_create_as_member",
+             payload={"title": f"{MARK}member-announcement", "message": f"{TAG} nope",
+                      "priority": "Low", "audienceType": "AllAgency", "audienceId": None,
+                      "publishAtUtc": None})
+
+    # ---- SOPs ----
+    sop = _try(c, owner, "POST", "/api/operations/sops", out, write=True,
+               label="ops_sop_create",
+               payload={"title": f"{MARK}sop-{random.randint(1000, 9999)}",
+                        "objective": f"{TAG} episode SOP", "category": "Delivery",
+                        "steps": [{"title": f"{MARK}step prepare the brief", "sortOrder": 0},
+                                  {"title": f"{MARK}step review with the client", "sortOrder": 1}]})
+    sopd = ((sop or {}).get("sop") or sop or {}) if isinstance(sop, dict) else {}
+    sid = sopd.get("id")
+    if sid:
+        _check(c, out, owner, "a new SOP starts as a Draft", "Draft", sopd.get("status"))
+        active = _try(c, owner, "POST", f"/api/operations/sops/{sid}/status", out, write=True,
+                      want=(200, 204), label="ops_sop_activate", payload={"status": "Active"})
+        if isinstance(active, dict):
+            _check(c, out, owner, "activating a SOP with steps works", "Active",
+                   ((active.get("sop") or active)).get("status"))
+        projects = _try(c, owner, "GET", "/api/projects", out, label="ops_projects")
+        rows = (projects or {}).get("projects") or [] if isinstance(projects, dict) else []
+        project = next((p for p in rows if p.get("id")), None)
+        if project:
+            ran = _try(c, owner, "POST", f"/api/operations/sops/{sid}/execute", out, write=True,
+                       label="ops_sop_execute", payload={"projectId": project.get("id")})
+            if isinstance(ran, dict):
+                _check(c, out, owner, "executing an active SOP creates its steps as tasks", True,
+                       int(ran.get("createdTasks") or 0) >= 2,
+                       f"createdTasks={ran.get('createdTasks')}")
+        else:
+            out["skipped"].append("no project to execute the SOP into")
+    else:
+        out["skipped"].append("the SOP could not be created, so activation and execution were not driven")
+    # an SOP with no steps cannot be activated, and a draft SOP cannot be executed
+    empty = _try(c, owner, "POST", "/api/operations/sops", out, write=True, label="ops_sop_empty",
+                 payload={"title": f"{MARK}empty-sop-{random.randint(1000, 9999)}",
+                          "objective": f"{TAG} no steps"})
+    eid = (((empty or {}).get("sop") or empty or {}) if isinstance(empty, dict) else {}).get("id")
+    if eid:
+        _try(c, owner, "POST", f"/api/operations/sops/{eid}/status", out, write=True, want=400,
+             label="ops_sop_activate_without_steps_refused", payload={"status": "Active"},
+             note="an SOP needs at least one step before it can be activated")
+        if project:
+            _try(c, owner, "POST", f"/api/operations/sops/{eid}/execute", out, write=True,
+                 want=400, label="ops_sop_execute_draft_refused",
+                 payload={"projectId": project.get("id")},
+                 note="only an Active SOP can be executed")
+        _try(c, owner, "DELETE", f"/api/operations/sops/{eid}", out, write=True,
+             want=(200, 204), label="ops_sop_delete")
+    if member:
+        _try(c, member, "POST", "/api/operations/sops", out, write=True, want=403,
+             label="ops_sop_create_as_member",
+             payload={"title": f"{MARK}member-sop", "objective": f"{TAG} nope"})
+
+    # ---- OKRs ----
+    year = datetime.now(UTC).year
+    okr = _try(c, owner, "POST", "/api/operations/okrs", out, write=True, label="ops_okr_create",
+               payload={"title": f"{MARK}objective-{random.randint(1000, 9999)}",
+                        "description": f"{TAG} episode objective",
+                        "ownerUserId": str(c.user_id(owner)), "departmentId": None,
+                        "quarter": "Q1", "year": year, "targetDateUtc": None})
+    oid = (okr or {}).get("id") if isinstance(okr, dict) else None
+    if oid:
+        kr = _try(c, owner, "POST", f"/api/operations/okrs/{oid}/key-results", out, write=True,
+                  label="ops_okr_key_result",
+                  payload={"title": f"{MARK}key-result", "targetValue": 100, "unit": "%",
+                           "dueDateUtc": None})
+        krid = (kr or {}).get("id") if isinstance(kr, dict) else None
+        if krid:
+            _check(c, out, owner, "a new key result starts at zero progress", 0.0,
+                   float(kr.get("currentValue") or 0))
+            _try(c, owner, "POST", f"/api/operations/okrs/{oid}/key-results", out, write=True,
+                 want=409, label="ops_okr_zero_target_refused",
+                 payload={"title": f"{MARK}bad-key-result", "targetValue": 0, "unit": "%"},
+                 note="a key result target must be greater than zero")
+            moved = _try(c, owner, "PUT", f"/api/operations/okrs/key-results/{krid}", out,
+                         write=True, want=(200, 204), label="ops_okr_progress",
+                         payload={"currentValue": 100})
+            if isinstance(moved, dict):
+                _check(c, out, owner, "hitting the target completes the key result", "Achieved",
+                       moved.get("status"))
+            if member:
+                _try(c, member, "PUT", f"/api/operations/okrs/key-results/{krid}", out, write=True,
+                     want=403, label="ops_okr_progress_as_member",
+                     payload={"currentValue": 50},
+                     note="only the objective's owner may move its progress")
+        else:
+            out["skipped"].append("no key result came back, so progress was not driven")
+        _try(c, owner, "POST", f"/api/operations/okrs/{oid}/archive", out, write=True,
+             want=(200, 204), label="ops_okr_archive")
+    else:
+        out["skipped"].append("the objective could not be created, so its key results were not driven")
+    out["skipped"].append("left behind: SIM announcements and objectives are archived, not deleted, "
+                          "and executing an SOP writes real tasks into the project; reset archives "
+                          "the announcement and the objective and deletes the SIM SOP")
+    return out
+
+
+def episode_resource(c: "Company", run_start: str) -> dict:
+    """Resource: the member's own availability and skills, and the manager's view.
+
+    resource.view is the key that opens the module at all, so a Project Manager can keep
+    their own availability blocks and skills while a Designer, who holds no resource key,
+    is refused on the same routes. Allocation is a separate key: a Project Manager reads
+    allocations but cannot create one, which is what the refusal below asserts.
+
+    Nothing here creates an allocation or a resource request: neither has a delete route, so
+    an episode that created one would leave a row behind that reset cannot remove.
+    """
+    out = {"module": "resource", "company": c.name, "expectations": [], "skipped": [],
+           "roles": [], "notes": []}
+    owner = c.personas[0]["email"]
+    pm = _persona_by_role(c, "Project Manager")
+    outsider = (_persona_by_role(c, "Designer") or _persona_by_role(c, "Copywriter")
+                or _persona_by_role(c, "Account Manager"))
+    if not pm:
+        out["skipped"].append("this company has no Project Manager, the role that holds resource.view")
+        return out
+    _note_roles(c, out, [pm, owner, outsider] if outsider else [pm, owner])
+
+    # the member's own availability: created, listed, then removed
+    _try(c, pm, "GET", "/api/resource/availability", out, label="resource_availability")
+    today = datetime.now(UTC).date()
+    block = _try(c, pm, "POST", "/api/resource/availability", out, write=True,
+                 label="resource_availability_create",
+                 payload={"startDateUtc": f"{today + timedelta(days=10)}T09:00:00Z",
+                          "endDateUtc": f"{today + timedelta(days=10)}T17:00:00Z",
+                          "type": "Training", "notes": f"{TAG} episode availability block"})
+    bid = (block or {}).get("id") if isinstance(block, dict) else None
+    if bid:
+        listed = _try(c, pm, "GET", "/api/resource/availability", out, label="resource_availability_readback")
+        rows = listed if isinstance(listed, list) else (listed or {}).get("items") or []
+        _check(c, out, pm, "the availability block is on the member's own calendar", True,
+               any(isinstance(r, dict) and str(r.get("id")) == str(bid) for r in rows))
+        _try(c, pm, "DELETE", f"/api/resource/availability/{bid}", out, write=True,
+             want=(200, 204), label="resource_availability_delete")
+        after = _try(c, pm, "GET", "/api/resource/availability", out, label="resource_availability_after")
+        rows2 = after if isinstance(after, list) else (after or {}).get("items") or []
+        _check(c, out, pm, "the deleted block is gone", True,
+               not any(isinstance(r, dict) and str(r.get("id")) == str(bid) for r in rows2))
+    else:
+        out["skipped"].append("the availability block could not be created, so its removal was not driven")
+
+    # the member's own skills: same shape
+    _try(c, pm, "GET", "/api/resource/skills", out, label="resource_skills")
+    skill = _try(c, pm, "POST", "/api/resource/skills", out, write=True, label="resource_skill_create",
+                 payload={"skillName": f"{MARK}skill-{random.randint(1000, 9999)}",
+                          "category": "Design", "level": "Intermediate", "yearsExperience": 2})
+    kid = (skill or {}).get("id") if isinstance(skill, dict) else None
+    if kid:
+        slisted = _try(c, pm, "GET", "/api/resource/skills", out, label="resource_skills_readback")
+        srows = slisted if isinstance(slisted, list) else (slisted or {}).get("items") or []
+        _check(c, out, pm, "the skill is on the member's own profile", True,
+               any(isinstance(r, dict) and str(r.get("id")) == str(kid) for r in srows))
+        _try(c, pm, "DELETE", f"/api/resource/skills/{kid}", out, write=True, want=(200, 204),
+             label="resource_skill_delete")
+    else:
+        out["skipped"].append("the skill could not be created, so its removal was not driven")
+
+    # allocation is a manager key: a Project Manager reads it and cannot create it
+    _try(c, pm, "GET", "/api/resource-management/allocations", out,
+         label="resource_allocations_as_pm")
+    employees = _try(c, owner, "GET", "/api/hr/employees", out, label="resource_roster")
+    emp = next((r for r in (employees if isinstance(employees, list) else [])
+                if isinstance(r, dict) and r.get("id")), None)
+    projects = _try(c, owner, "GET", "/api/projects", out, label="resource_projects")
+    prows = (projects or {}).get("projects") or [] if isinstance(projects, dict) else []
+    project = next((p for p in prows if p.get("id")), None)
+    if emp and project:
+        _try(c, pm, "POST", "/api/resource-management/allocations", out, write=True, want=403,
+             label="resource_allocation_as_pm_refused",
+             payload={"employeeId": emp.get("id"), "projectId": project.get("id"),
+                      "role": f"{MARK}role", "allocationPercentage": 50, "hoursPerWeek": 20,
+                      "startDate": f"{today}T00:00:00Z", "endDate": None},
+             note="creating an allocation needs resource.manage; a Project Manager holds only "
+                  "resource.view, and an allocation has no delete route to undo one")
+    else:
+        out["skipped"].append("no employee record or project to attempt an allocation against")
+    _try(c, owner, "GET", "/api/resource-management/allocations", out, label="resource_allocations")
+    capacity = _try(c, owner, "GET", "/api/resource-management/team-capacity", out,
+                    label="resource_team_capacity")
+    cap_rows = (capacity if isinstance(capacity, list)
+                else (capacity or {}).get("items") or (capacity or {}).get("members") or [])
+    if cap_rows:
+        _check(c, out, owner, "every capacity row states the member's hours and what is allocated",
+               True, all(isinstance(r, dict) and "weeklyCapacityHours" in r and "allocatedHours" in r
+                         for r in cap_rows), f"{len(cap_rows)} member(s)")
+    else:
+        out["notes"].append("team capacity came back empty because this roster holds no employee "
+                            "rows, so the per-member field contract was not asserted")
+
+    # the member with no resource key at all
+    if outsider:
+        for label in ("resource_availability_outsider", "resource_skills_outsider"):
+            _try(c, outsider, "GET", "/api/resource/availability" if "availability" in label
+                 else "/api/resource/skills", out, want=403, label=label,
+                 note="the whole resource surface needs resource.view, which a designer does "
+                      "not hold")
+    out["skipped"].append("left alone on purpose: allocation creation and resource requests "
+                          "have no delete or cancel route, so the episode does not create rows "
+                          "reset could not remove; a member's preferences are also left as they are")
+    return out
+
+
 MODULE_EPISODES = {"portal": episode_portal, "billing": episode_billing,
                    "notifications": episode_notifications, "hr": episode_hr,
                    "contracts": episode_contracts,
                    "ai": episode_ai,
                    "admin": episode_admin, "platformsecurity": episode_platformsecurity,
                    "campaign": episode_campaign, "hrself": episode_hrself,
-                   "collaboration": episode_collaboration}
+                   "collaboration": episode_collaboration, "operations": episode_operations, "resource": episode_resource}
 
 
 # ---------------------------------------------------------------------------
@@ -3852,7 +4114,7 @@ def mode_reset(api: Api, companies: list[Company], args) -> dict:
         # tasks
         out = c.call(p["email"], "GET", "/api/tasks", label="reset_tasks") or {}
         for t in out.get("tasks", []):
-            if TAG in (t.get("tags") or ""):        # any status: finished work is still ours
+            if TAG in (t.get("tags") or "") or str(t.get("title") or "").startswith(MARK):
                 try:
                     c.call(p["email"], "POST", f"/api/tasks/{t['id']}/archive", write=True, label="reset_task")
                     removed["tasks_archived"] += 1
@@ -3878,8 +4140,10 @@ def mode_reset(api: Api, companies: list[Company], args) -> dict:
                         removed["errors"] += 1
         # campaigns: the API has no delete, so a SIM campaign is archived out of the active views
         try:
-            for row in (c.call(p["email"], "GET", "/api/campaigns", label="reset_campaigns") or []):
-                if not str(row.get("name") or "").startswith(MARK):
+            listed_c = c.call(p["email"], "GET", "/api/campaigns", label="reset_campaigns") or []
+            rows_c = listed_c if isinstance(listed_c, list) else (listed_c.get("campaigns") or [])
+            for row in rows_c:
+                if not isinstance(row, dict) or not str(row.get("name") or "").startswith(MARK):
                     continue
                 if str(row.get("status")) == "Archived":
                     continue
@@ -3891,13 +4155,57 @@ def mode_reset(api: Api, companies: list[Company], args) -> dict:
                     removed["errors"] += 1
         except SimError:
             removed["errors"] += 1
+        # operations: an announcement and an objective are archived (no delete route), an SOP
+        # has a real delete, and the tasks an SOP execution wrote carry the marker in the title
+        try:
+            anns = c.call(p["email"], "GET", "/api/operations/announcements", label="reset_announcements") or []
+            anns = anns if isinstance(anns, list) else (anns.get("announcements") or [])
+            for a in anns:
+                if not isinstance(a, dict) or not str(a.get("title") or "").startswith(MARK) or str(a.get("status")) == "Archived":
+                    continue
+                try:
+                    c.call(p["email"], "POST", f"/api/operations/announcements/{a['id']}/archive",
+                           write=True, label="reset_announcement", soft=True)
+                    removed["announcements_archived"] = removed.get("announcements_archived", 0) + 1
+                except SimError:
+                    removed["errors"] += 1
+        except SimError:
+            removed["errors"] += 1
+        try:
+            sops = c.call(p["email"], "GET", "/api/operations/sops", label="reset_sops") or []
+            sops = sops if isinstance(sops, list) else (sops.get("sops") or sops.get("items") or [])
+            for sp in sops:
+                if not isinstance(sp, dict) or not str(sp.get("title") or "").startswith(MARK):
+                    continue
+                try:
+                    c.call(p["email"], "DELETE", f"/api/operations/sops/{sp['id']}", write=True,
+                           label="reset_sop", soft=True)
+                    removed["sops_deleted"] = removed.get("sops_deleted", 0) + 1
+                except SimError:
+                    removed["errors"] += 1
+        except SimError:
+            removed["errors"] += 1
+        try:
+            okrs = c.call(p["email"], "GET", "/api/operations/okrs", label="reset_okrs") or []
+            okrs = okrs if isinstance(okrs, list) else (okrs.get("objectives") or okrs.get("items") or [])
+            for ob in okrs:
+                if not isinstance(ob, dict) or not str(ob.get("title") or "").startswith(MARK) or str(ob.get("status")) == "Archived":
+                    continue
+                try:
+                    c.call(p["email"], "POST", f"/api/operations/okrs/{ob['id']}/archive", write=True,
+                           label="reset_okr", soft=True)
+                    removed["objectives_archived"] = removed.get("objectives_archived", 0) + 1
+                except SimError:
+                    removed["errors"] += 1
+        except SimError:
+            removed["errors"] += 1
         # hr: the episode seeds one employee row so the self-service surface has a profile
         # to serve; the roster's own soft archive removes it again
         try:
             roster = c.call(p["email"], "GET", "/api/hr/employees", label="reset_employees") or []
             rows = roster if isinstance(roster, list) else (roster.get("items") or [])
             for emp in rows:
-                if not str(emp.get("fullName") or "").startswith(MARK):
+                if not isinstance(emp, dict) or not str(emp.get("fullName") or "").startswith(MARK):
                     continue
                 try:
                     c.call(p["email"], "DELETE", f"/api/hr/employees/{emp['id']}", write=True,
