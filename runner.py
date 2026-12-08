@@ -2960,7 +2960,13 @@ def episode_content(c: "Company", run_start: str) -> dict:
     if not iid:
         out["skipped"].append("the content item could not be created, so its review was not driven")
         return out
-    _try(c, author, "POST", f"/api/content/{iid}/submit-review", out, write=True,
+    # submitting for review is a publisher's key, not the author's: content.publish
+    _try(c, author, "POST", f"/api/content/{iid}/submit-review", out, write=True, want=403,
+         label="content_submit_review_refused",
+         payload={"step": "InternalReview", "comment": f"{TAG} episode review request"},
+         note="the submit-review route needs content.publish; an author with content.create only "
+              "is refused")
+    _try(c, owner, "POST", f"/api/content/{iid}/submit-review", out, write=True,
          want=(200, 204), label="content_submit_review",
          payload={"step": "InternalReview", "comment": f"{TAG} episode review request"})
     if approver:
