@@ -3025,6 +3025,20 @@ def episode_timetracking(c: "Company", run_start: str) -> dict:
     prows = (projects or {}).get("projects") or [] if isinstance(projects, dict) else []
     project = next((p for p in prows if isinstance(p, dict) and p.get("id")), None)
     today = datetime.now(UTC).date()
+    if not project:
+        # time must be logged against a project of a client, so without one the API refuses
+        _try(c, doer, "POST", "/api/timetracking/entries", out, write=True, want=400,
+             label="tt_entry_without_project_refused",
+             payload={"entryDate": f"{today}T00:00:00Z", "hours": 2, "entryType": "Billable",
+                      "description": f"{TAG} no project", "taskId": None, "projectId": None},
+             note="a time entry needs a project of a client; with none the create is refused")
+        _try(c, doer, "POST", "/api/timetracking/timer/start", out, write=True, want=400,
+             label="tt_timer_without_project_refused",
+             payload={"taskId": None, "projectId": None},
+             note="the timer follows the same rule as an entry")
+        out["skipped"].append("this company has no project, so the entry and timer lifecycle "
+                              "could not be driven; the project rule was asserted instead")
+        return out
     entry = _try(c, doer, "POST", "/api/timetracking/entries", out, write=True,
                  label="tt_entry_create",
                  payload={"entryDate": f"{today}T00:00:00Z", "hours": 2,

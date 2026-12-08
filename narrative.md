@@ -1,27 +1,32 @@
 ## What happened
 
 ```
-13:45:59  system signed in
-13:45:59  system loaded their workspace context
-13:46:00  Owner owner read GET /api/tenant/agencies/{id}/team-members
-13:46:01  Owner owner read GET /api/tenant/agencies/{id}/team-members
-13:46:02  Karim Nasser (Owner) listed the people in the workspace
-13:46:03  Karim Nasser (Owner) opened the client list
-13:46:04  Karim Nasser (Owner) read GET /api/tenant/agencies/{id}/access-dashboard
-13:46:04  Karim Nasser (Owner) read GET /api/tenant/agencies/{id}/access-audit
-13:46:05  Karim Nasser (Owner) read GET /api/tenant/agencies/{id}/security-settings
-13:46:06  Karim Nasser (Owner) read GET /api/tenant/agencies/{id}/roles
-13:46:06  Karim Nasser (Owner) read GET /api/tenant/agencies/{id}/visibility-rules
-13:46:07  Karim Nasser (Owner) wrote POST /api/tenant/agencies/{id}/visibility-rules
-13:46:08  Karim Nasser (Owner) read GET /api/tenant/agencies/{id}/visibility-rules
-13:46:08  Karim Nasser (Owner) wrote POST /api/tenant/agencies/{id}/visibility-rules  -> FAILED 409 Conflict {"type":"https://httpstatuses.io/409","title":"Conflict","status":409,"detail":"Role \u0027Operations Manager\u0027 already has a visibility rule. Update it instead.","message":"Role \u0027Operations Manager\u0027 alread
-13:46:09  Karim Nasser (Owner) wrote PUT /api/tenant/agencies/{id}/visibility-rules/{id}
-13:46:10  Karim Nasser (Owner) read GET /api/tenant/agencies/{id}/visibility-rules
-13:46:10  Karim Nasser (Owner) wrote DELETE /api/tenant/agencies/{id}/visibility-rules/{id}
-13:46:11  Karim Nasser (Owner) read GET /api/tenant/agencies/{id}/visibility-rules
-13:46:11  Karim Nasser (Owner) wrote POST /api/tenant/agencies/{id}/invitations/team-member
-13:46:12  Karim Nasser (Owner) read GET /api/tenant/agencies/{id}/invitations
-13:46:13  Karim Nasser (Owner) wrote DELETE /api/tenant/agencies/{id}/invitations/{id}
-13:46:14  system signed in
-13:46:14  Staff Designer (Designer) read GET /api/tenant/agencies/{id}/access-audit  -> FAILED 403
+13:57:43  system signed in
+13:57:43  system loaded their workspace context
+13:57:44  Owner owner read GET /api/tenant/agencies/{id}/team-members
+13:57:45  Owner owner read GET /api/tenant/agencies/{id}/team-members
+13:57:46  Karim Nasser (Owner) listed the people in the workspace
+13:57:47  Karim Nasser (Owner) opened the client list
+13:57:47  system signed in
+13:57:48  Staff Designer (Designer) read GET /api/projects
+13:57:49  Staff Designer (Designer) wrote POST /api/timetracking/entries SIM episode time entry
+13:57:49  Staff Designer (Designer) wrote PUT /api/timetracking/entries/{id} SIM episode time entry, edited
+13:57:50  Staff Designer (Designer) read GET /api/timetracking/entries
+13:57:51  system signed in
+13:57:51  Staff ProjectManager (Project Manager) wrote POST /api/timetracking/entries/{id}/approve  -> FAILED 403 FORBIDDEN {"error":"FORBIDDEN","message":"Your role does not allow this action.","permission":"timetracking.manage"}
+13:57:52  Staff Designer (Designer) wrote DELETE /api/timetracking/entries/{id}
+13:57:52  Staff Designer (Designer) read GET /api/timetracking/entries
+13:57:53  Staff Designer (Designer) wrote POST /api/timetracking/timer/start
+13:57:54  Staff Designer (Designer) read GET /api/timetracking/timer/active
+13:57:54  Staff Designer (Designer) wrote POST /api/timetracking/timer/stop
+13:57:55  system signed in
+13:57:56  system loaded their workspace context
+13:57:56  Owner owner read GET /api/tenant/agencies/{id}/team-members
+13:57:57  Owner owner read GET /api/tenant/agencies/{id}/team-members
+13:57:58  Owner Agency3 (Owner) listed the people in the workspace
+13:57:59  Owner Agency3 (Owner) opened the client list
+13:57:59  system signed in
+13:58:00  Staff Designer (Designer) read GET /api/projects
+13:58:00  Staff Designer (Designer) wrote POST /api/timetracking/entries SIM no project  -> FAILED 400 Bad Request {"type":"https://httpstatuses.io/400","title":"Bad Request","status":400,"detail":"Project is required. Time must be logged against a project of a client.","message":"Project is required. Time must be logged against a pr
+13:58:01  Staff Designer (Designer) wrote POST /api/timetracking/timer/start  -> FAILED 400 Bad Request {"type":"https://httpstatuses.io/400","title":"Bad Request","status":400,"detail":"Project is required. Time must be logged against a project of a client.","message":"Project is required. Time must be logged against a pr
 ```
