@@ -16,3 +16,9 @@ conditions is the comparison.
   runs after the upload finish come back under 720 ms the upload explains the
   spike; if p95 stays above a second across two runs at the same request count,
   that is worth investigating.
+- **Follow-up, same night**: 48178755850 (22:39Z on `sim/harness`, 170 requests,
+  91/91 expectations, findings none) came back at p50 552 ms, p95 801 ms, wall
+  147 s against 642 s. That is inside the range this host showed all day without
+  any upload (520 to 826 ms), so the upload explains the 1171 ms spike and it is
+  closed as a host effect, not a regression. Determinism and the workspace stamp
+  were unchanged.
