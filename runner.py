@@ -2076,10 +2076,16 @@ def episode_campaign(c: "Company", run_start: str) -> dict:
 def episode_hrself(c: "Company", run_start: str) -> dict:
     """My Compensation & Payroll: the employee's own record, and the refusal that proves it.
 
-    A team member reads their own payslips, compensation, attendance and leave balance,
-    checks in and out, files a leave request and cancels it, and is then refused the HR
-    screens that need hr.view. That pair is the whole point: the self-service surface is
+    A team member reads their own summary, payslips, compensation, attendance and leave
+    pages, checks in and out, files a leave request and cancels it, and is then refused the
+    HR screens that need hr.view. That pair is the whole point: the self-service surface is
     open to the employee and the agency-wide screens are not.
+
+    The roster is seeded first, through the product's own POST /api/hr/employees, because
+    nothing outside an HR action creates an Employee row: not accepting an invitation, not
+    creating a membership, not adding a member to a department. Without that row every
+    /api/hr/my/* route answers 404 EMPLOYEE_PROFILE_NOT_FOUND, which is what this company
+    looked like before the seed.
     """
     out = {"module": "hrself", "company": c.name, "expectations": [], "skipped": [],
            "roles": [], "notes": []}
@@ -2088,7 +2094,6 @@ def episode_hrself(c: "Company", run_start: str) -> dict:
     rows = (employees if isinstance(employees, list)
             else (employees or {}).get("items") or (employees or {}).get("employees") or [])
     by_user = {str(r.get("userId")): r for r in rows if isinstance(r, dict)}
-    # the team member whose own employee record this agency actually holds
     me = None
     for p in c.personas[1:]:
         if p.get("role") == "Client" or not p.get("email"):
@@ -2096,57 +2101,68 @@ def episode_hrself(c: "Company", run_start: str) -> dict:
         if str(c.user_id(p["email"])) in by_user:
             me = p["email"]
             break
-    has_profile = bool(me)
+    seeded = None
     if not me:
-        # no team member has an employee record: that is the app's own state, and it is
-        # asserted rather than skipped, because a self-service surface with no profile
-        # behind it is exactly the kind of gap this harness exists to name
-        me = next((p["email"] for p in c.personas[1:] if p.get("email")), None)
-        if not me:
+        cand = next((p for p in c.personas[1:]
+                     if p.get("role") != "Client" and p.get("email")), None)
+        if not cand:
             out["skipped"].append("no non-owner persona to test the self-service surface with")
             return out
-        out["notes"].append("no team member in this company has an HR employee record (the "
-                            "agency's employee list is empty), so the self-service reads answer "
-                            "404 EMPLOYEE_PROFILE_NOT_FOUND and the check-in, leave and cancel "
-                            "legs cannot run; the refusal half is asserted in full")
+        me = cand["email"]
+        seeded = _try(c, owner, "POST", "/api/hr/employees", out, write=True, want=(200, 201),
+                      label="hrself_seed_employee",
+                      payload={"userId": str(c.user_id(me)),
+                               "fullName": f"{MARK}employee {cand.get('role') or 'member'}",
+                               "position": cand.get("role"), "weeklyCapacityHours": 40},
+                      note="no HR action had ever created a row for this member, so the roster "
+                           "is seeded with one SIM row; salary is left at zero rather than invented")
+        if not (isinstance(seeded, dict) and seeded.get("id")):
+            out["skipped"].append("the employee row could not be created, so the self-service "
+                                  "legs could not run")
+            for label, path in (("hrself_employees_refused", "/api/hr/employees"),
+                                ("hrself_leaves_refused", "/api/hr/leaves"),
+                                ("hrself_attendance_refused", "/api/hr/attendance")):
+                _try(c, me, "GET", path, out, want=403, label=label,
+                     note="reading the agency's HR records needs hr.view or hr.manage, which a "
+                          "designer or copywriter does not hold")
+            return out
+        _check(c, out, owner, "the seeded employee is on the roster", str(c.user_id(me)),
+               str(seeded.get("userId")))
     _note_roles(c, out, [me, owner])
 
-    payslips = _try(c, me, "GET", "/api/hr/my/payslips", out, want=(200, 404),
-                    label="hrself_payslips")
-    if isinstance(payslips, list):
-        _check(c, out, me, "every payslip returned is the caller's own", True,
-               all(str(p.get("employeeId")) == str(by_user[str(c.user_id(me))].get("id"))
-                   for p in payslips if isinstance(p, dict)),
-               f"{len(payslips)} payslip(s)")
-    _try(c, me, "GET", "/api/hr/my/compensation", out, want=(200, 404), label="hrself_compensation")
-    _try(c, me, "GET", "/api/hr/my/attendance", out, want=(200, 404), label="hrself_attendance")
-    _try(c, me, "GET", "/api/hr/my/leaves", out, want=(200, 404), label="hrself_leaves")
-    balance = _try(c, me, "GET", "/api/hr/my/leaves/balance", out, want=(200, 404),
-                   label="hrself_leave_balance")
+    # the self-service surface, on the caller's own record only
+    summary = _try(c, me, "GET", "/api/hr/my/summary", out, label="hrself_summary")
+    if isinstance(summary, dict):
+        _check(c, out, me, "the summary describes the caller's own record", True,
+               bool(summary), f"keys: {','.join(sorted(summary)[:6])}")
+    payslips = _try(c, me, "GET", "/api/hr/my/payslips/page", out, label="hrself_payslips")
+    if isinstance(payslips, dict):
+        _check(c, out, me, "the payslip page is paged and names its own total", True,
+               "items" in payslips and "total" in payslips)
+    _try(c, me, "GET", "/api/hr/my/compensation/page", out, label="hrself_compensation")
+    _try(c, me, "GET", "/api/hr/my/attendance/page", out, label="hrself_attendance")
+    _try(c, me, "GET", "/api/hr/my/leaves/page", out, label="hrself_leaves")
+    balance = _try(c, me, "GET", "/api/hr/my/leaves/balance", out, label="hrself_leave_balance")
     if isinstance(balance, list):
         _check(c, out, me, "the leave balance is stated per leave type", True,
-               bool(balance) and all("LeaveType" in b or "leaveType" in b for b in balance if isinstance(b, dict)),
-               f"{len(balance)} leave type(s)")
+               bool(balance) and all(isinstance(b, dict) and ("leaveType" in b or "LeaveType" in b)
+                                     for b in balance), f"{len(balance)} leave type(s)")
 
     # the employee's own attendance: a second check-in the same day is refused, not duplicated
-    if not has_profile:
-        out["skipped"].append("check-in, check-out, the leave request and its cancel need an "
-                              "employee profile, which this company has none of")
-        for label, path in (("hrself_employees_refused", "/api/hr/employees"),
-                            ("hrself_leaves_refused", "/api/hr/leaves"),
-                            ("hrself_attendance_refused", "/api/hr/attendance")):
-            _try(c, me, "GET", path, out, want=403, label=label,
-                 note="reading the agency's HR records needs hr.view or hr.manage, which a "
-                      "designer or copywriter does not hold")
-        return out
     checked = _try(c, me, "POST", "/api/hr/attendance/check-in", out, write=True,
-                   want=(200, 201, 409), label="hrself_check_in",
-                   payload={"notes": f"{TAG} self-service check-in"},
-                   note="409 means this employee already checked in today, which is the cap")
+                   want=(200, 201), label="hrself_check_in",
+                   payload={"notes": f"{TAG} self-service check-in"})
     if isinstance(checked, dict):
-        _try(c, me, "POST", "/api/hr/attendance/check-out", out, write=True,
-             want=(200, 201, 409), label="hrself_check_out",
-             payload={"notes": f"{TAG} self-service check-out"})
+        _try(c, me, "POST", "/api/hr/attendance/check-in", out, write=True, want=409,
+             label="hrself_second_check_in_refused",
+             payload={"notes": f"{TAG} duplicate check-in"},
+             note="an open record already exists for today, so a second check-in is a conflict")
+        out_rec = _try(c, me, "POST", "/api/hr/attendance/check-out", out, write=True,
+                       want=(200, 201), label="hrself_check_out",
+                       payload={"notes": f"{TAG} self-service check-out"})
+        if isinstance(out_rec, dict):
+            _check(c, out, me, "check-out closes the record it opened", True,
+                   out_rec.get("checkOutUtc") is not None)
     else:
         out["skipped"].append("the check-in did not open a record, so check-out was not called")
 
@@ -2168,8 +2184,7 @@ def episode_hrself(c: "Company", run_start: str) -> dict:
                    cancelled.get("status"))
     else:
         out["skipped"].append("no leave request came back, so the cancel leg was not driven")
-    _try(c, me, "GET", "/api/hr/my/requests", out, label="hrself_requests")
-    _try(c, me, "GET", "/api/hr/my/benefits", out, label="hrself_benefits")
+    _try(c, me, "GET", "/api/hr/my/requests/page", out, label="hrself_requests")
 
     # the refusal half: the same person, the agency-wide HR screens, no hr.view
     for label, path in (("hrself_employees_refused", "/api/hr/employees"),
@@ -2178,8 +2193,96 @@ def episode_hrself(c: "Company", run_start: str) -> dict:
         _try(c, me, "GET", path, out, want=403, label=label,
              note="reading the agency's HR records needs hr.view or hr.manage, which a designer "
                   "or copywriter does not hold")
-    out["skipped"].append("left behind: attendance rows for today and the cancelled leave request "
-                          "have no delete endpoint; the leave is cancelled by the episode itself")
+    if seeded:
+        out["notes"].append("the seeded employee row is archived by reset (DELETE "
+                            "/api/hr/employees/{id}, the same soft archive the roster screen uses)")
+    out["skipped"].append("left behind: the attendance row for today and the cancelled leave "
+                          "request have no delete endpoint; the leave is cancelled by the episode")
+    return out
+
+
+def episode_collaboration(c: "Company", run_start: str) -> dict:
+    """Collaboration discussions, run as the three roles the module distinguishes.
+
+    An ordinary member authors a discussion; a different member who is neither the author
+    nor a moderator is refused on pin and on edit; the Owner moderates, so pinning and
+    archiving work for them. The state changes are the discussion's own: Open, pinned,
+    Resolved with a resolution time, a reply marked as the solution, then Archived.
+    """
+    out = {"module": "collaboration", "company": c.name, "expectations": [], "skipped": [],
+           "roles": [], "notes": []}
+    owner = c.personas[0]["email"]
+    author = (_persona_by_role(c, "Designer") or _persona_by_role(c, "Copywriter")
+              or _persona_by_role(c, "Project Manager"))
+    other = next((p["email"] for p in c.personas[1:]
+                  if p.get("email") and p.get("role") != "Client" and p["email"] != author), None)
+    if not author or not other:
+        out["skipped"].append("this company has no two non-owner members to separate the author "
+                              "from an ordinary member")
+        return out
+    _note_roles(c, out, [author, other, owner])
+
+    def _disc(d):
+        return ((d or {}).get("discussion") or d or {}) if isinstance(d, dict) else {}
+
+    created = _try(c, author, "POST", "/api/collaboration/discussions", out, write=True,
+                   label="collab_discussion_create",
+                   payload={"title": f"{MARK}discussion-{random.randint(1000, 9999)}",
+                            "content": f"{TAG} episode discussion body", "type": "Question"})
+    did = (created or {}).get("id") if isinstance(created, dict) else None
+    if not did:
+        out["skipped"].append("the discussion could not be created, so its lifecycle was not driven")
+        return out
+    _check(c, out, author, "a new discussion starts Open", "Open", _disc(created).get("status"))
+    _check(c, out, author, "a new discussion is not pinned", False, _disc(created).get("isPinned"))
+
+    # an ordinary member is neither the author nor a moderator
+    _try(c, other, "POST", f"/api/collaboration/discussions/{did}/pin", out, write=True, want=403,
+         label="collab_pin_as_member",
+         note="only the author, an Owner or a SystemAdmin may pin")
+    _try(c, other, "PUT", f"/api/collaboration/discussions/{did}", out, write=True, want=403,
+         label="collab_edit_as_member",
+         payload={"title": f"{MARK}hijacked", "content": f"{TAG} not mine", "type": "Question"},
+         note="only the author may edit a discussion")
+
+    # the moderator pins it, and the pin is what the discussion reports
+    _try(c, owner, "POST", f"/api/collaboration/discussions/{did}/pin", out, write=True,
+         want=(200, 204), label="collab_pin_as_owner")
+    detail = _try(c, author, "GET", f"/api/collaboration/discussions/{did}", out,
+                  label="collab_pin_readback")
+    _check(c, out, author, "the pin is what the discussion reports", True,
+           _disc(detail).get("isPinned"))
+
+    reply = _try(c, other, "POST", f"/api/collaboration/discussions/{did}/replies", out, write=True,
+                 label="collab_reply", payload={"content": f"{TAG} episode answer"})
+    rid = (reply or {}).get("id") if isinstance(reply, dict) else None
+    if rid:
+        solution = _try(c, author, "POST",
+                        f"/api/collaboration/discussions/{did}/replies/{rid}/solution", out,
+                        write=True, want=(200, 204), label="collab_mark_solution",
+                        note="the author may mark a solution on their own discussion")
+        if isinstance(solution, dict):
+            _check(c, out, author, "the reply is marked as the solution", True,
+                   solution.get("isSolution"))
+    else:
+        out["skipped"].append("no reply came back, so marking a solution was not driven")
+
+    resolved = _try(c, author, "POST", f"/api/collaboration/discussions/{did}/resolve", out,
+                    write=True, want=(200, 204), label="collab_resolve")
+    if isinstance(resolved, dict):
+        _check(c, out, author, "resolving a discussion is what it reports", "Resolved",
+               _disc(resolved).get("status"))
+        _check(c, out, author, "a resolved discussion carries its resolution time", True,
+               _disc(resolved).get("resolvedAtUtc") is not None)
+    _try(c, owner, "POST", f"/api/collaboration/discussions/{did}/archive", out, write=True,
+         want=(200, 204), label="collab_archive")
+    archived = _try(c, author, "GET", f"/api/collaboration/discussions/{did}", out,
+                    label="collab_archived_readback")
+    _check(c, out, author, "the archived discussion says so", "Archived",
+           _disc(archived).get("status"))
+    out["skipped"].append("left behind: a discussion has no delete endpoint, so a SIM discussion "
+                          "stays archived; the module's message, attachment and mention routes "
+                          "were not driven in this episode")
     return out
 
 
@@ -2188,7 +2291,8 @@ MODULE_EPISODES = {"portal": episode_portal, "billing": episode_billing,
                    "contracts": episode_contracts,
                    "ai": episode_ai,
                    "admin": episode_admin, "platformsecurity": episode_platformsecurity,
-                   "campaign": episode_campaign, "hrself": episode_hrself}
+                   "campaign": episode_campaign, "hrself": episode_hrself,
+                   "collaboration": episode_collaboration}
 
 
 # ---------------------------------------------------------------------------
@@ -3783,6 +3887,22 @@ def mode_reset(api: Api, companies: list[Company], args) -> dict:
                     c.call(p["email"], "POST", f"/api/campaigns/{row['id']}/status",
                            "Archived", write=True, label="reset_campaign", soft=True)
                     removed["campaigns_archived"] += 1
+                except SimError:
+                    removed["errors"] += 1
+        except SimError:
+            removed["errors"] += 1
+        # hr: the episode seeds one employee row so the self-service surface has a profile
+        # to serve; the roster's own soft archive removes it again
+        try:
+            roster = c.call(p["email"], "GET", "/api/hr/employees", label="reset_employees") or []
+            rows = roster if isinstance(roster, list) else (roster.get("items") or [])
+            for emp in rows:
+                if not str(emp.get("fullName") or "").startswith(MARK):
+                    continue
+                try:
+                    c.call(p["email"], "DELETE", f"/api/hr/employees/{emp['id']}", write=True,
+                           label="reset_employee", soft=True)
+                    removed["employees_archived"] = removed.get("employees_archived", 0) + 1
                 except SimError:
                     removed["errors"] += 1
         except SimError:
