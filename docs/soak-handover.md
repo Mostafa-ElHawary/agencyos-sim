@@ -120,7 +120,9 @@ The hourly mix never touched client portal, billing, notifications or HR. Each i
 | notifications | the list, the unread count, mark one read, and the assertion that this run's writes produced a notification | Owner |
 | hr | employees, settings, leaves, attendance, then hr.view granted to a persona and the same read again | Owner, then the persona |
 
-`SIM_MODULES` (repo variable, or `--modules`) picks the cost: `rotate` (default) gives each company one module per run, `all` gives every module to every company the run drives, `off` stops it. Measured on Nile & Co.: portal 8 requests, billing 11, notifications 3, hr 8, so `all` for three companies is about +90 requests and `rotate` about +30.
+`SIM_MODULES` (repo variable, or `--modules`) picks the cost: `rotate` (default) gives each company one module per run, `all` gives every module to every company the run drives, `off` stops it.
+
+Measured request counts, whole run: baseline 62; `rotate` 98 (budget floor 93, 127 s); `all` 163-166 (budget 162, 139-156 s). Per company per module: portal 6-8, billing 11, hr 5, notifications 4. The module pass runs before the profile episodes, and the notification episodes run after them with their budget reserved, because the notification assertion needs the mix's writes to exist.
 
 Not covered, by policy, and printed as such in every report: anything that would charge, change the plan, change auto-renew or redeem a coupon. There is no payment-method read endpoint to call.
 
@@ -130,4 +132,6 @@ The known HR defect (`hr.view` granted, `/api/hr/employees` still 403) did not r
 
 Twice a day, 06:20 and 18:20 Cairo, on its own concurrency group: one agency (rotating), every role in it, 30 endpoints, one line per role-endpoint pair. The expected answer comes from the permissions the app itself reports for that user through `/api/identity/context`: a role holding the endpoint's permission must get 200, a role without it must get 403, `any` means any signed-in user, `client` means a Client-role user only. A new mismatch exits non-zero; `/api/hr/employees` is on the known list so the detector does not cry wolf.
 
-First partial run (6 endpoints x 12 roles, 72 pairs) found: Finance Manager holds `tasks.view` and `content.view` in its own permission list, and `GET /api/tasks` and `GET /api/content/kanban` answer 403 for that role while Project Manager, Account Manager and Designer with the same permissions get 200. That is a permission the app reports and does not honour.
+First runs found: Finance Manager holds `tasks.view` and `content.view` in its own permission list, and `GET /api/tasks` and `GET /api/content/kanban` answer 403 for that role while Project Manager, Account Manager and Designer with the same permissions get 200. That is a permission the app reports and does not honour, and it is the only mismatch left once the oracle was corrected.
+
+Two oracle corrections the matrix forced on itself: staff may read the portal request and approval lists and the agency subscription, so those are `any`; a client's invoice access comes from the flags on its own portal profile (`canViewInvoices`), not from its role; and mentions is staff-only. Request counts: 411 requests / 238 s for a 10-role agency, 187 / 99 s for a 4-role one.
