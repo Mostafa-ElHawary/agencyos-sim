@@ -3998,6 +3998,10 @@ def failure_note(endpoint: str, status, code, sample: str = "", known: bool = Tr
         return "known product defect (DateTime), before the 18:53 fix"
     if any((endpoint or "").startswith(k) for k in KNOWN_NOISE) and status == 409:
         return "expected: already a member"
+    if status == 403 and "portal access is not active" in (sample or "").lower():
+        # seen on an active client: /me answers 200 status Active and these two answer
+        # 403 "Your portal access is not active." for a few seconds, then 200 again
+        return "intermittent: the app reported portal access inactive for an active client"
     if status == 403 and (code or "").upper() == "FORBIDDEN":
         return "expected refusal: the signed-in role does not hold this permission"
     if (endpoint or "").startswith("POST /api/timetracking/entries") and status == 400 \
