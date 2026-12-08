@@ -4002,6 +4002,8 @@ def failure_note(endpoint: str, status, code, sample: str = "", known: bool = Tr
         # seen on an active client: /me answers 200 status Active and these two answer
         # 403 "Your portal access is not active." for a few seconds, then 200 again
         return "intermittent: the app reported portal access inactive for an active client"
+    if status == 403 and (code or "").upper() in ("WORKSPACE_ACCESS_REQUIRED", "AGENCY_CONTEXT_REQUIRED"):
+        return "expected: the isolation probe asks with another agency's id, or with none"
     if status == 403 and (code or "").upper() == "FORBIDDEN":
         return "expected refusal: the signed-in role does not hold this permission"
     if (endpoint or "").startswith("POST /api/timetracking/entries") and status == 400 \
