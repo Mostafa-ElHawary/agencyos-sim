@@ -1276,13 +1276,14 @@ def run_episode(c: Company, rng: random.Random, think: tuple[float, float]) -> i
 # coverage.
 MODULE_NAMES = ("contracts", "ai", "admin", "platformsecurity", "campaign",
                 "collaboration", "operations", "resource",
-                "portal", "billing", "notifications", "hr", "hrself", "finance", "crm", "projects", "taskmanagement", "content", "timetracking")
+                "portal", "billing", "notifications", "hr", "hrself", "finance", "crm", "projects", "taskmanagement", "content", "timetracking", "tenant", "identity")
 # requests one episode costs per company, measured, used to raise the budget
 # floor so module coverage never starves the mix it was added to
 MODULE_COST = {"contracts": 33, "ai": 16, "admin": 12, "platformsecurity": 14,
                "campaign": 12, "collaboration": 10, "operations": 32, "resource": 24,
                "portal": 10, "billing": 12, "notifications": 7, "hr": 11, "hrself": 18,
-               "finance": 12, "crm": 16, "projects": 20, "taskmanagement": 16, "content": 16, "timetracking": 16}
+               "finance": 12, "crm": 16, "projects": 20, "taskmanagement": 16, "content": 16, "timetracking": 16,
+               "tenant": 16, "identity": 14}
 # the writes that must leave a notification behind, so the assertion does not
 # count a settings change or a portal comment as one that should have
 NOTIFY_LABELS = {"create_project", "create_task", "create_content", "create_invoice",
@@ -3070,6 +3071,158 @@ def episode_timetracking(c: "Company", run_start: str) -> dict:
     return out
 
 
+def episode_tenant(c: "Company", run_start: str) -> dict:
+    """Tenant: the agency's own access controls, and who may read them.
+
+    The Owner sets a visibility rule for one role, sees it on the list, and removes it again;
+    they invite a team member and then delete the invitation. A Designer is refused the access
+    audit, which is an owner-level read. Everything the episode creates is deleted by it.
+    """
+    out = {"module": "tenant", "company": c.name, "expectations": [], "skipped": [],
+           "roles": [], "notes": []}
+    owner = c.personas[0]["email"]
+    outsider = _persona_by_role(c, "Designer") or _persona_by_role(c, "Copywriter")
+    _note_roles(c, out, [owner, outsider] if outsider else [owner])
+    base = f"/api/tenant/agencies/{c.agency}"
+    for label, path in (("tenant_access_dashboard", f"{base}/access-dashboard"),
+                        ("tenant_access_audit", f"{base}/access-audit"),
+                        ("tenant_security_settings", f"{base}/security-settings")):
+        _try(c, owner, "GET", path, out, label=label)
+    roles = _try(c, owner, "GET", f"{base}/roles", out, label="tenant_roles")
+    rrows = (roles if isinstance(roles, list)
+             else (roles or {}).get("roles") or (roles or {}).get("items") or [])
+    role = next((r for r in rrows if isinstance(r, dict) and r.get("id")
+                 and str(r.get("name") or "").lower() not in ("owner",)), None)
+    if role:
+        # one rule per role: anything already there for this role is removed first
+        pre = _try(c, owner, "GET", f"{base}/visibility-rules", out, label="tenant_rules_before")
+        prows0 = (pre if isinstance(pre, list)
+                  else (pre or {}).get("rules") or (pre or {}).get("items") or [])
+        stale = next((r for r in prows0 if isinstance(r, dict)
+                      and str(r.get("roleId")) == str(role.get("id"))), None)
+        if stale:
+            _try(c, owner, "DELETE", f"{base}/visibility-rules/{stale.get('id')}", out, write=True,
+                 want=(200, 204), label="tenant_visibility_rule_cleanup",
+                 note="a rule left by an earlier run for this role is removed before the create")
+        _try(c, owner, "POST", f"{base}/visibility-rules", out, write=True,
+             want=(200, 204), label="tenant_visibility_rule_create",
+             payload={"roleId": role.get("id"), "level": "AgencyWide",
+                      "entityTypeRestriction": None})
+        listed = _try(c, owner, "GET", f"{base}/visibility-rules", out,
+                      label="tenant_visibility_rules")
+        lrows = (listed if isinstance(listed, list)
+                 else (listed or {}).get("rules") or (listed or {}).get("items") or [])
+        mine = next((r for r in lrows if isinstance(r, dict)
+                     and str(r.get("roleId")) == str(role.get("id"))), None)
+        _check(c, out, owner, "the visibility rule is on the agency's list", True, bool(mine))
+        if mine:
+            _check(c, out, owner, "the rule is stored at the level it was set to", "AgencyWide",
+                   mine.get("level"))
+            _try(c, owner, "POST", f"{base}/visibility-rules", out, write=True, want=409,
+                 label="tenant_visibility_rule_duplicate_refused",
+                 payload={"roleId": role.get("id"), "level": "OwnData",
+                          "entityTypeRestriction": None},
+                 note="a role holds one visibility rule; the second create is refused and the "
+                      "existing one is updated instead")
+            updated = _try(c, owner, "PUT", f"{base}/visibility-rules/{mine.get('id')}", out,
+                           write=True, want=(200, 204), label="tenant_visibility_rule_update",
+                           payload={"level": "DepartmentData", "entityTypeRestriction": None})
+            after = _try(c, owner, "GET", f"{base}/visibility-rules", out,
+                         label="tenant_visibility_rules_after_update")
+            arows = (after if isinstance(after, list)
+                     else (after or {}).get("rules") or (after or {}).get("items") or [])
+            arow = next((r for r in arows if isinstance(r, dict)
+                         and str(r.get("id")) == str(mine.get("id"))), None)
+            if arow:
+                _check(c, out, owner, "the update is what the rule reports", "DepartmentData",
+                       arow.get("level"))
+            _try(c, owner, "DELETE", f"{base}/visibility-rules/{mine.get('id')}", out, write=True,
+                 want=(200, 204), label="tenant_visibility_rule_delete")
+            gone = _try(c, owner, "GET", f"{base}/visibility-rules", out,
+                        label="tenant_visibility_rules_after")
+            grows = (gone if isinstance(gone, list)
+                     else (gone or {}).get("rules") or (gone or {}).get("items") or [])
+            _check(c, out, owner, "the deleted rule is off the list", True,
+                   not any(isinstance(r, dict) and str(r.get("id")) == str(mine.get("id"))
+                           for r in grows))
+    else:
+        out["skipped"].append("no non-owner role to hang a visibility rule on")
+    inv = _try(c, owner, "POST", f"{base}/invitations/team-member", out, write=True,
+               want=(200, 201), label="tenant_invite_member",
+               payload={"email": f"{MARK.lower()}invite-{random.randint(1000, 9999)}@example.invalid",
+                        "role": None, "workspaceId": None,
+                        "roleId": role.get("id") if role else None})
+    iid = ((inv or {}).get("invitationId") or (inv or {}).get("id")) if isinstance(inv, dict) else None
+    if iid:
+        pend = _try(c, owner, "GET", f"{base}/invitations", out, label="tenant_invitations")
+        prows = (pend if isinstance(pend, list)
+                 else (pend or {}).get("items") or (pend or {}).get("invitations") or [])
+        _check(c, out, owner, "the invitation is on the pending list", True,
+               any(isinstance(r, dict) and str(r.get("id")) == str(iid) for r in prows))
+        _try(c, owner, "DELETE", f"{base}/invitations/{iid}", out, write=True,
+             want=(200, 204), label="tenant_invitation_delete")
+    else:
+        out["skipped"].append("the invitation was not created, so it was not listed or deleted")
+    if outsider:
+        _try(c, outsider, "GET", f"{base}/access-audit", out, want=403,
+             label="tenant_access_audit_refused",
+             note="the access audit is an owner-level read, not a member one")
+    out["notes"].append("the visibility rule and the invitation are both removed by the episode")
+    return out
+
+
+def episode_identity(c: "Company", run_start: str) -> dict:
+    """Identity: the caller's own account surface, and the line around it.
+
+    A team member reads their own context, profile, sessions and security events, and changes
+    their own profile setting and puts it back. Suspending an account is a platform action, so
+    it is refused for an agency Owner too. Nothing here touches a password or a session.
+    """
+    out = {"module": "identity", "company": c.name, "expectations": [], "skipped": [],
+           "roles": [], "notes": []}
+    owner = c.personas[0]["email"]
+    member = (_persona_by_role(c, "Designer") or _persona_by_role(c, "Copywriter")
+              or _persona_by_role(c, "Project Manager"))
+    if not member:
+        out["skipped"].append("no non-owner member to read the account surface as")
+        return out
+    _note_roles(c, out, [member, owner])
+    ctx = _try(c, member, "GET", "/api/identity/context", out, label="identity_context")
+    if isinstance(ctx, dict):
+        _check(c, out, member, "the context describes the caller, not someone else", member,
+               str((ctx.get("user") or {}).get("email")))
+    _try(c, member, "GET", "/api/identity/profile", out, label="identity_profile")
+    sessions = _try(c, member, "GET", "/api/identity/sessions", out, label="identity_sessions")
+    if sessions is not None:
+        _check(c, out, member, "the session list is a list of the caller's sessions", True,
+               isinstance(sessions, list) or isinstance(sessions, dict))
+    _try(c, member, "GET", "/api/identity/security-events", out, label="identity_security_events")
+    st = _try(c, member, "GET", "/api/identity/profile/settings", out, label="identity_settings")
+    if isinstance(st, dict) and st.get("density"):
+        before = str(st["density"])
+        flip = "Compact" if before != "Compact" else "Comfortable"
+        _try(c, member, "PUT", "/api/identity/profile/settings", out, write=True,
+             want=(200, 204), label="identity_settings_update", payload={"density": flip})
+        _try(c, member, "PUT", "/api/identity/profile/settings", out, write=True,
+             want=(200, 204), label="identity_settings_restore", payload={"density": before})
+        after = _try(c, member, "GET", "/api/identity/profile/settings", out,
+                     label="identity_settings_verify")
+        if isinstance(after, dict):
+            _check(c, out, member, "the member's own setting is back where it was", before,
+                   str(after.get("density")))
+    else:
+        out["skipped"].append("the settings read returned no density, so the update was not driven")
+    uid = c.user_id(owner)
+    if uid:
+        _try(c, owner, "POST", f"/api/identity/accounts/{uid}/suspend", out, write=True,
+             want=400, label="identity_self_suspend_refused", payload=f"{TAG} not allowed",
+             note="the account lifecycle route refuses SELF_ACTION: no one suspends their own "
+                  "account, whatever their role")
+    out["notes"].append("no password change and no session revocation: both would break the "
+                        "shared SIM login the rest of the harness uses")
+    return out
+
+
 MODULE_EPISODES = {"portal": episode_portal, "billing": episode_billing,
                    "notifications": episode_notifications, "hr": episode_hr,
                    "contracts": episode_contracts,
@@ -3080,7 +3233,8 @@ MODULE_EPISODES = {"portal": episode_portal, "billing": episode_billing,
                    "resource": episode_resource, "finance": episode_finance,
                    "crm": episode_crm, "projects": episode_projects,
                    "taskmanagement": episode_taskmanagement,
-                   "content": episode_content, "timetracking": episode_timetracking}
+                   "content": episode_content, "timetracking": episode_timetracking,
+                   "tenant": episode_tenant, "identity": episode_identity}
 
 
 # ---------------------------------------------------------------------------

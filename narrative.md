@@ -1,22 +1,27 @@
 ## What happened
 
 ```
-13:15:49  system signed in
-13:15:50  system loaded their workspace context
-13:15:50  Owner owner read GET /api/tenant/agencies/{id}/team-members
-13:15:51  Owner owner read GET /api/tenant/agencies/{id}/team-members
-13:15:52  Karim Nasser (Owner) listed the people in the workspace
-13:15:53  Karim Nasser (Owner) opened the client list
-13:15:53  system signed in
-13:15:54  Staff Designer (Designer) read GET /api/projects
-13:15:55  Staff Designer (Designer) wrote POST /api/timetracking/entries SIM episode time entry
-13:15:56  Staff Designer (Designer) wrote PUT /api/timetracking/entries/{id} SIM episode time entry, edited
-13:15:56  Staff Designer (Designer) read GET /api/timetracking/entries
-13:15:57  system signed in
-13:15:58  Staff ProjectManager (Project Manager) wrote POST /api/timetracking/entries/{id}/approve  -> FAILED 403 FORBIDDEN {"error":"FORBIDDEN","message":"Your role does not allow this action.","permission":"timetracking.manage"}
-13:15:58  Staff Designer (Designer) wrote DELETE /api/timetracking/entries/{id}
-13:15:59  Staff Designer (Designer) read GET /api/timetracking/entries
-13:15:59  Staff Designer (Designer) wrote POST /api/timetracking/timer/start
-13:16:00  Staff Designer (Designer) read GET /api/timetracking/timer/active
-13:16:01  Staff Designer (Designer) wrote POST /api/timetracking/timer/stop
+13:45:59  system signed in
+13:45:59  system loaded their workspace context
+13:46:00  Owner owner read GET /api/tenant/agencies/{id}/team-members
+13:46:01  Owner owner read GET /api/tenant/agencies/{id}/team-members
+13:46:02  Karim Nasser (Owner) listed the people in the workspace
+13:46:03  Karim Nasser (Owner) opened the client list
+13:46:04  Karim Nasser (Owner) read GET /api/tenant/agencies/{id}/access-dashboard
+13:46:04  Karim Nasser (Owner) read GET /api/tenant/agencies/{id}/access-audit
+13:46:05  Karim Nasser (Owner) read GET /api/tenant/agencies/{id}/security-settings
+13:46:06  Karim Nasser (Owner) read GET /api/tenant/agencies/{id}/roles
+13:46:06  Karim Nasser (Owner) read GET /api/tenant/agencies/{id}/visibility-rules
+13:46:07  Karim Nasser (Owner) wrote POST /api/tenant/agencies/{id}/visibility-rules
+13:46:08  Karim Nasser (Owner) read GET /api/tenant/agencies/{id}/visibility-rules
+13:46:08  Karim Nasser (Owner) wrote POST /api/tenant/agencies/{id}/visibility-rules  -> FAILED 409 Conflict {"type":"https://httpstatuses.io/409","title":"Conflict","status":409,"detail":"Role \u0027Operations Manager\u0027 already has a visibility rule. Update it instead.","message":"Role \u0027Operations Manager\u0027 alread
+13:46:09  Karim Nasser (Owner) wrote PUT /api/tenant/agencies/{id}/visibility-rules/{id}
+13:46:10  Karim Nasser (Owner) read GET /api/tenant/agencies/{id}/visibility-rules
+13:46:10  Karim Nasser (Owner) wrote DELETE /api/tenant/agencies/{id}/visibility-rules/{id}
+13:46:11  Karim Nasser (Owner) read GET /api/tenant/agencies/{id}/visibility-rules
+13:46:11  Karim Nasser (Owner) wrote POST /api/tenant/agencies/{id}/invitations/team-member
+13:46:12  Karim Nasser (Owner) read GET /api/tenant/agencies/{id}/invitations
+13:46:13  Karim Nasser (Owner) wrote DELETE /api/tenant/agencies/{id}/invitations/{id}
+13:46:14  system signed in
+13:46:14  Staff Designer (Designer) read GET /api/tenant/agencies/{id}/access-audit  -> FAILED 403
 ```
