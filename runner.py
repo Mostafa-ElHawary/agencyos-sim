@@ -257,6 +257,15 @@ CLIENT_404: list[dict] = []
 # still compare across runs: the header set itself.
 RESP_HEADERS: dict[str, dict] = {}
 
+# The client story turns a real client's portal access off, asserts the client is
+# shut out, then restores it. Every 403 inside that span is that assertion
+# working, so it is labelled where it happens instead of being reported as a
+# defect after the fact. A 403 on the same endpoints outside the span is a real
+# finding and is recorded as one at the moment it arrives.
+PORTAL_DISABLED: dict[str, float] = {}
+PORTAL_DISABLED_MAX_S = 180.0
+PORTAL_SCOPES = ("/api/crm/client-portal/",)
+
 
 def note_finding(text: str) -> None:
     with REC.lock:
@@ -331,12 +340,24 @@ class Api:
         if soft and err and status < 500:
             err = None
             code = "soft:" + code
+        expected_refusal = ""
+        if status == 403 and any(path.startswith(p) for p in PORTAL_SCOPES):
+            since = PORTAL_DISABLED.get(company or "") or 0.0
+            disabled = bool(since) and (time.time() - since) < PORTAL_DISABLED_MAX_S
+            if disabled or (label or "") == "after_revocation":
+                expected_refusal = "expected: the client story had disabled this client's access"
+            else:
+                note_finding(f"the portal refused {actor or 'a client'} on {template_path(path)} "
+                             f"with 403 while its access was active "
+                             f"({company or 'unknown company'})")
+        if status < 400 and (label or "") in ("disable_access", "restore_access"):
+            PORTAL_DISABLED[company or ""] = time.time() if label == "disable_access" else 0.0
         REC.add(endpoint=f"{method} {template_path(path)}", status=status, ms=ms,
                 error=err, error_code=code, write=write, cold=cold,
                 label=label or "", response=scrub(body) if err else "",
                 actor=actor or "", role=role or "", obj=obj or "", company=company or "",
                 agency_id=agency or "",
-                name=name or "", detail=detail or "")
+                name=name or "", detail=detail or "", expected_refusal=expected_refusal)
         if label:
             with self.lock:
                 RESP_HEADERS[label] = {k: v for k, v in hdrs.items()}
@@ -3713,7 +3734,7 @@ def build_report(state_dir: Path, hours: int = 24, counts: dict | None = None,
                     old_errors.add((e["endpoint"], e.get("status"), e.get("error_code")))
     new_errors = {}
     for e in cur:
-        if not e.get("error"):
+        if not e.get("error") or e.get("expected_refusal"):
             continue
         key = (e["endpoint"], e.get("status"), e.get("error_code"))
         if key in old_errors:
@@ -3734,7 +3755,7 @@ def build_report(state_dir: Path, hours: int = 24, counts: dict | None = None,
     # failures with the endpoint and status that produced them
     fails: dict = {}
     for e in cur:
-        if not e.get("error"):
+        if not e.get("error") or e.get("expected_refusal"):
             continue
         key = (e.get("endpoint"), e.get("status"))
         slot = fails.setdefault(key, {"endpoint": key[0], "status": key[1], "count": 0,
@@ -4027,9 +4048,8 @@ def failure_note(endpoint: str, status, code, sample: str = "", known: bool = Tr
     if any((endpoint or "").startswith(k) for k in KNOWN_NOISE) and status == 409:
         return "expected: already a member"
     if status == 403 and "portal access is not active" in (sample or "").lower():
-        # seen on an active client: /me answers 200 status Active and these two answer
-        # 403 "Your portal access is not active." for a few seconds, then 200 again
-        return "intermittent: the app reported portal access inactive for an active client"
+        return ("UNEXPECTED: the portal refused a client whose access was active, outside the "
+                "client story's disable window")
     if status == 403 and (code or "").upper() in ("WORKSPACE_ACCESS_REQUIRED", "AGENCY_CONTEXT_REQUIRED"):
         return "expected: the isolation probe asks with another agency's id, or with none"
     if status == 403 and (code or "").upper() == "FORBIDDEN":
@@ -4038,6 +4058,21 @@ def failure_note(endpoint: str, status, code, sample: str = "", known: bool = Tr
             and "cannot exceed 24" in (sample or ""):
         return "expected: 24h/day cap, repeated runs on one day"
     return ""
+
+
+def failure_row_note(v: dict, ep: str, status, code: str, sample: str) -> str:
+    """The note for one failures-table row.
+
+    A row made only of refusals the story asked for says so. A row that mixes
+    expected and unexpected occurrences says how many fell outside the window, so
+    a real refusal cannot hide behind an expected one.
+    """
+    if v.get("expected") and v["expected"] == v["count"]:
+        return v.get("note") or "expected"
+    if v.get("expected"):
+        return (f"{v.get('note') or 'expected'} - {v['count'] - v['expected']} of these fell "
+                f"outside the story's disable window")
+    return failure_note(ep, status, code, sample, v.get("known", False))
 
 
 def overall_lat(events: list[dict]) -> tuple[int, int]:
@@ -4231,17 +4266,25 @@ def run_report_markdown(info: dict, counts: dict | None = None,
             continue
         key = (e.get("endpoint"), e.get("status"), e.get("error_code"))
         slot = fails.setdefault(key, {"count": 0, "sample": (e.get("response") or "")[:160],
-                                      "known": is_known_broken(e)})
+                                      "known": is_known_broken(e), "expected": 0, "note": ""})
         slot["count"] += 1
+        if e.get("expected_refusal"):
+            slot["expected"] += 1
+            slot["note"] = e["expected_refusal"]
     if fails:
         lines.append("| endpoint | status | code | count | note | sample |")
         lines.append("|---|---|---|---|---|---|")
         for (ep, status, code), v in sorted(fails.items(), key=lambda kv: -kv[1]["count"]):
             sample = (v["sample"] or "").replace("|", "/").replace(chr(10), " ")
             lines.append(f"| `{ep}` | {status} | {code or ''} | {v['count']} | "
-                         f"{failure_note(ep, status, code, sample, v.get('known', False))} | {sample} |")
+                         f"{failure_row_note(v, ep, status, code, sample)} | {sample} |")
     else:
         lines.append("No failed requests in this run.")
+    expected_total = sum(1 for e in events if e.get("expected_refusal"))
+    if expected_total:
+        lines.append("")
+        lines.append(f"{expected_total} portal refusals inside the client story's disable window "
+                     f"are expected (the client is shut out, then restored).")
     lines.append("")
     if counts:
         partial = info.get("row_counts_partial") or []
