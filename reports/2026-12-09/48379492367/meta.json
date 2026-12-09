@@ -1,0 +1,22 @@
+{
+  "run_id": "48379492367",
+  "run_number": "87",
+  "run_attempt": "1",
+  "workflow": "sim",
+  "job": "daily",
+  "event": "schedule",
+  "mode": "report",
+  "ref": "main",
+  "sha": "6c2d8987162469b93196592a72c15ee217e6c5ff",
+  "written_at": "2026-12-09T18:54:40.582291+00:00",
+  "files": [
+    "alert.json",
+    "alert.md",
+    "report.json",
+    "report.md"
+  ],
+  "alert_count": 1,
+  "alerts": [
+    "new error: GET /api/crm/clients | 403 | WORKSPACE_ACCESS_REQUIRED (x4)"
+  ]
+}
