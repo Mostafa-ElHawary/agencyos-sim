@@ -1669,6 +1669,7 @@ def episode_client_resolution(c: "Company", run_start: str) -> dict:
     # an iteration only says something about determinism when the workspace filter
     # was in play on at least one of the two calls: 0 clients or a 404 means it was
     filt_agree = filt_disagree = 0
+    filtered_detail: list[str] = []
     for n, cid in enumerate(todo):
         count, list_ms = _list_count(c, owner)
         reads = [_client_read(c, owner, cid)]
@@ -1697,6 +1698,14 @@ def episode_client_resolution(c: "Company", run_start: str) -> dict:
         else:
             shape = ("workspace filter not active" if len(reads) == 1 else
                      f"404 once ({timed}), then the filter was not active")
+        if in_play:
+            filtered_detail.append(
+                f"filtered iteration {n + 1} of {len(todo)} at "
+                f"{datetime.now(UTC).strftime('%H:%M:%S')}Z: client {cid} "
+                f"({'pinned' if cid in pinned else 'sampled'}), list count {count} "
+                f"({list_ms} ms), GET /api/crm/clients/{{id}} -> "
+                f"{[r['status'] for r in reads]} ({timed}), {verdict_word}, "
+                f"X-Agency-Id {c.agency}, list in play={count == 0}, detail in play={filtered}")
         out["expectations"].append({
             "endpoint": "GET /api/crm/clients/{id}",
             "want": 200, "got": last["status"],
@@ -1738,6 +1747,13 @@ def episode_client_resolution(c: "Company", run_start: str) -> dict:
         + (f", {unknown} with no list answer" if unknown else "")
         + ("" if in_play else
            " - no filtered request in this run, so the agreement says nothing about determinism"))
+    out["summary"].extend(filtered_detail)
+    for line in filtered_detail:
+        with REC.lock:
+            REC.events.append({"endpoint": "runner note", "status": 0, "ms": 0, "error": None,
+                               "error_code": "", "write": False, "cold": False,
+                               "label": "filtered_iteration", "detail": line,
+                               "ts": datetime.now(UTC).isoformat()})
     return out
 
 
