@@ -350,6 +350,9 @@ class Api:
                 note_finding(f"the portal refused {actor or 'a client'} on {template_path(path)} "
                              f"with 403 while its access was active "
                              f"({company or 'unknown company'})")
+        if (label or "") == "isolation_probe" and status == 403:
+            # the cross-tenant probe: a refusal is the pass condition, not a failure
+            expected_refusal = "expected: tenant isolation held, the probe asked with another agency's id"
         if status < 400 and (label or "") in ("disable_access", "restore_access"):
             PORTAL_DISABLED[company or ""] = time.time() if label == "disable_access" else 0.0
         REC.add(endpoint=f"{method} {template_path(path)}", status=status, ms=ms,
@@ -4299,8 +4302,14 @@ def run_report_markdown(info: dict, counts: dict | None = None,
     expected_total = sum(1 for e in events if e.get("expected_refusal"))
     if expected_total:
         lines.append("")
-        lines.append(f"{expected_total} portal refusals inside the client story's disable window "
-                     f"are expected (the client is shut out, then restored).")
+        iso_total = sum(1 for e in events if e.get("expected_refusal", "").startswith("expected: tenant isolation"))
+        portal_total = expected_total - iso_total
+        if portal_total:
+            lines.append(f"{portal_total} portal refusals inside the client story's disable window "
+                         f"are expected (the client is shut out, then restored).")
+        if iso_total:
+            lines.append(f"{iso_total} isolation-probe refusals are the pass condition: another "
+                         f"agency's id is refused.")
     lines.append("")
     if counts:
         partial = info.get("row_counts_partial") or []
