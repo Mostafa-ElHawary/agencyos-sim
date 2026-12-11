@@ -69,10 +69,10 @@ permissions:
 env:
   SIM_BASE_URL: ${{ secrets.SIM_BASE_URL || 'https://agencyos-test.runasp.net' }}
   SIM_PASSWORD: ${{ secrets.SIM_PASSWORD }}
-  # Agency 001 (Nile & Co. Creative) is skipped: since the Dec 10 password reset its
-  # seeded accounts no longer accept the shared test password, and a failed sign-in
-  # locks them. Remove this line to put it back in the run.
-  SIM_SKIP_COMPANIES: "Nile & Co. Creative"
+  # Companies to leave out of every mode (comma separated). Empty = run them all.
+  # Use it only when a company's logins are known broken, so a bad password cannot
+  # fail the whole run and lock the accounts with repeated sign-ins.
+  SIM_SKIP_COMPANIES: ""
   BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
   REPORTS_EMAIL: ${{ secrets.REPORTS_EMAIL || 'alhwarymostafa@gmail.com' }}
   REPORTS_SENDER: ${{ secrets.REPORTS_SENDER }}
