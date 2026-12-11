@@ -1891,6 +1891,10 @@ def matrix_report_markdown(info: dict) -> str:
     if info.get("skipped_deploy"):
         lines.append(f"- **skipped: deploy window** - {info['skipped_deploy']} "
                      f"(not counted against the app)")
+    if info.get("deploy_pages"):
+        lines.append(f"- deploy pages: {info['deploy_pages']} requests hit the app's "
+                     f"deploy page (503 site is being updated) - host recycle or deploy, "
+                     f"not an app defect")
     if info.get("fatal"):
         lines.append(f"- **run failed**: {info['fatal']}")
     lines.append("")
@@ -4060,17 +4064,29 @@ def is_deploy_page(e: dict) -> bool:
     return any(m in body for m in DEPLOY_MARKERS)
 
 
+def deploy_pages(info: dict) -> list[dict]:
+    return [e for e in (info.get("events") or []) if is_deploy_page(e)]
+
+
 def deploy_window(info: dict) -> str:
-    """Reason when every failure in the run is the deploy page, else ""."""
+    """Reason when the run could not exercise the app at all because of the deploy
+    page, else "".
+
+    A run that did real work and merely hit the page a few times is not skipped:
+    it is recorded as degraded, so the numbers it produced still count.
+    """
     fatal = str(info.get("fatal") or "")
-    if fatal and not ("503" in fatal and any(m in fatal.lower() for m in DEPLOY_MARKERS)):
+    if fatal:
+        if "503" in fatal and any(m in fatal.lower() for m in DEPLOY_MARKERS):
+            return "the run stopped on the app's deploy page (503 site is being updated)"
         return ""
-    fails = [e for e in (info.get("events") or []) if e.get("error")]
-    if not fails and not fatal:
+    events = info.get("events") or []
+    pages = deploy_pages(info)
+    if not pages:
         return ""
-    if any(not is_deploy_page(e) for e in fails):
+    if any((e.get("status") or 0) < 400 for e in events):
         return ""
-    return ("the app was serving its deploy page (503 site is being updated) for the whole run")
+    return "every request in this run got the app's deploy page (503 site is being updated)"
 RAMP_BASE_REQUESTS = 200
 RAMP_MIN_REQUESTS = 40
 # The hourly soak keeps loading the site around the clock, so the workday curve
@@ -4278,6 +4294,10 @@ def run_report_markdown(info: dict, counts: dict | None = None,
     if info.get("skipped_deploy"):
         lines.append(f"- **skipped: deploy window** - {info['skipped_deploy']} "
                      f"(not counted against the app)")
+    if info.get("deploy_pages"):
+        lines.append(f"- deploy pages: {info['deploy_pages']} requests hit the app's "
+                     f"deploy page (503 site is being updated) - host recycle or deploy, "
+                     f"not an app defect")
     if info.get("fatal"):
         lines.append(f"- **run failed**: {info['fatal']}")
     if info.get("skipped"):
@@ -4417,9 +4437,10 @@ def run_alert(state_dir: Path, info: dict) -> dict | None:
     if not events:
         return {"level": "error", "reason": "run recorded no requests at all"}
     avail = [e for e in events
-             if e.get("status") in AVAIL_STATUSES
-             or (not e.get("status") and any(k in (e.get("error_code") or "").lower()
-                                             for k in NETWORK_CODES))]
+             if (e.get("status") in AVAIL_STATUSES or
+                 (not e.get("status") and any(k in (e.get("error_code") or "").lower()
+                                              for k in NETWORK_CODES)))
+             and not is_deploy_page(e)]
     if avail:
         codes: dict = {}
         for e in avail:
@@ -4692,6 +4713,8 @@ def main(argv: list[str]) -> int:
     if window:
         info["skipped_deploy"] = window
         info["fatal"] = ""
+    elif deploy_pages(info):
+        info["deploy_pages"] = len(deploy_pages(info))
     # narrative first: one plain sentence per call, failures inline where they happened
     info["narrative"] = narrative_lines(summ["events"])
     info["findings"] = list(FINDINGS)
