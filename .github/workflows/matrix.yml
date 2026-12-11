@@ -23,6 +23,10 @@ permissions:
 env:
   SIM_BASE_URL: ${{ secrets.SIM_BASE_URL || 'https://agencyos-test.runasp.net' }}
   SIM_PASSWORD: ${{ secrets.SIM_PASSWORD }}
+  # Agency 001 (Nile & Co. Creative) is skipped: since the Dec 10 password reset its
+  # seeded accounts no longer accept the shared test password, and a failed sign-in
+  # locks them. Remove this line to put it back in the run.
+  SIM_SKIP_COMPANIES: "Nile & Co. Creative"
   SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
   NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
   NOTION_PAGE_ID: ${{ secrets.NOTION_PAGE_ID }}

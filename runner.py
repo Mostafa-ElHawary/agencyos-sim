@@ -1921,6 +1921,32 @@ def load_scenarios(paths: list[str]) -> list[dict]:
     return out
 
 
+def skipped_companies() -> set[str]:
+    """Companies this run must not touch, from SIM_SKIP_COMPANIES (comma separated).
+
+    A scenario is skipped when its company name or any of its persona emails
+    matches, so a company whose logins are known broken stays out of every mode
+    (live, seed, probe, reset, matrix) instead of failing the run at sign-in.
+    """
+    raw = os.environ.get("SIM_SKIP_COMPANIES", "")
+    return {s.strip().lower() for s in raw.split(",") if s.strip()}
+
+
+def filter_scenarios(scenarios: list[dict]) -> list[dict]:
+    skip = skipped_companies()
+    if not skip:
+        return scenarios
+    kept, dropped = [], []
+    for sc in scenarios:
+        keys = {str(sc.get("company", "")).lower()}
+        keys |= {str(p.get("email", "")).lower() for p in sc.get("personas") or []}
+        (dropped if keys & skip else kept).append(sc)
+    if dropped:
+        print("skipping companies: " + ", ".join(str(s.get("company")) for s in dropped),
+              file=sys.stderr)
+    return kept
+
+
 def warmup(api: Api) -> dict:
     """One cheap request before measuring: detects the sleeping free-tier site."""
     t0 = time.perf_counter()
@@ -4593,7 +4619,10 @@ def main(argv: list[str]) -> int:
     files = args.scenario
     if args.all_scenarios or not files:
         files = sorted(str(p) for p in Path("scenarios").glob("*.json"))
-    scenarios = load_scenarios(files)
+    scenarios = filter_scenarios(load_scenarios(files))
+    if not scenarios:
+        print("no scenarios left after SIM_SKIP_COMPANIES", file=sys.stderr)
+        return 2
     api = Api(args.base_url)
     if args.tokens_file:
         api.tokens.update(json.loads(Path(args.tokens_file).read_text(encoding="utf-8")))
