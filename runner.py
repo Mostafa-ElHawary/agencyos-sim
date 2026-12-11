@@ -1888,6 +1888,9 @@ def matrix_report_markdown(info: dict) -> str:
              f"- expected answers: {len(rows) - len(mism)} correct, {len(mism)} wrong",
              f"- oracle: the permissions the app reports for each user "
              f"(/api/identity/context)"]
+    if info.get("skipped_deploy"):
+        lines.append(f"- **skipped: deploy window** - {info['skipped_deploy']} "
+                     f"(not counted against the app)")
     if info.get("fatal"):
         lines.append(f"- **run failed**: {info['fatal']}")
     lines.append("")
@@ -4043,6 +4046,31 @@ KNOWN_BROKEN = ("POST /api/content", "POST /api/finance/invoices", "POST /api/fi
 KNOWN_NOISE = ("POST /api/projects/{id}/members",)
 AVAIL_STATUSES = {429, 502, 503, 504}
 NETWORK_CODES = ("network", "timeout", "timed out", "connection", "urlerror", "socket")
+
+# The app answers 503 with its own page while a deploy swaps the site. A run that
+# only saw that page was not exercising the app at all, so it is recorded as
+# skipped-due-to-deploy, never as a failed run or an app defect.
+DEPLOY_MARKERS = ("site is being updated", "deploying ", "back in a minute")
+
+
+def is_deploy_page(e: dict) -> bool:
+    if e.get("status") != 503:
+        return False
+    body = (e.get("response") or "").lower()
+    return any(m in body for m in DEPLOY_MARKERS)
+
+
+def deploy_window(info: dict) -> str:
+    """Reason when every failure in the run is the deploy page, else ""."""
+    fatal = str(info.get("fatal") or "")
+    if fatal and not ("503" in fatal and any(m in fatal.lower() for m in DEPLOY_MARKERS)):
+        return ""
+    fails = [e for e in (info.get("events") or []) if e.get("error")]
+    if not fails and not fatal:
+        return ""
+    if any(not is_deploy_page(e) for e in fails):
+        return ""
+    return ("the app was serving its deploy page (503 site is being updated) for the whole run")
 RAMP_BASE_REQUESTS = 200
 RAMP_MIN_REQUESTS = 40
 # The hourly soak keeps loading the site around the clock, so the workday curve
@@ -4247,6 +4275,9 @@ def run_report_markdown(info: dict, counts: dict | None = None,
                 kind = f"unexplained: read-back {x.get('readback')}"
             lines.append(f"- refused as missing | {x['label']} | {x['company']} | "
                          f"client {x['client_id']} | {kind}")
+    if info.get("skipped_deploy"):
+        lines.append(f"- **skipped: deploy window** - {info['skipped_deploy']} "
+                     f"(not counted against the app)")
     if info.get("fatal"):
         lines.append(f"- **run failed**: {info['fatal']}")
     if info.get("skipped"):
@@ -4376,6 +4407,8 @@ def run_alert(state_dir: Path, info: dict) -> dict | None:
     """Narrow on purpose: a run that broke, the host throttling us, an endpoint that
     used to pass now failing, or a broad collapse. The two known DateTime 500s and
     the duplicate-member 409 never fire it; they go in the report and the daily rollup."""
+    if info.get("skipped_deploy"):
+        return None
     if info.get("fatal"):
         return {"level": "error", "reason": f"run failed: {str(info['fatal'])[:200]}"}
     if info.get("skipped"):
@@ -4655,6 +4688,10 @@ def main(argv: list[str]) -> int:
     summ = REC.summary()
     info["summary"] = {k: v for k, v in summ.items() if k != "events"}
     info["events"] = summ["events"]
+    window = deploy_window(info)
+    if window:
+        info["skipped_deploy"] = window
+        info["fatal"] = ""
     # narrative first: one plain sentence per call, failures inline where they happened
     info["narrative"] = narrative_lines(summ["events"])
     info["findings"] = list(FINDINGS)
