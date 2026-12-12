@@ -4007,6 +4007,11 @@ def build_report(state_dir: Path, hours: int = 24, counts: dict | None = None,
     for entry in hist:
         ts = datetime.fromisoformat(entry["started_at"])
         if ts >= win_start:
+            if entry.get("skipped_deploy"):
+                # A run that never reached the app is not coverage. It keeps its own report
+                # saying skipped-due-to-deploy, and stays out of the rollup numbers so a
+                # deploy window never reads as a thin hour or as an error rate.
+                continue
             cur_entries.append(entry)
             cur.extend(entry.get("events", []))
             cold_starts += 1 if entry.get("cold_start") else 0
@@ -4797,6 +4802,8 @@ def run_alert(state_dir: Path, info: dict) -> dict | None:
         ep = e.get("endpoint")
         if not e.get("error") or not ep or is_known_broken(e) or is_known_noise(e):
             continue
+        if is_deploy_page(e):
+            continue          # the host restarting is not an endpoint that regressed
         if e.get("status") in (401, 403):
             continue          # a role refusing a call is the harness's business, not a page
         if e.get("status") == 400 and (ep or "").startswith("POST /api/timetracking/entries"):
@@ -4807,10 +4814,14 @@ def run_alert(state_dir: Path, info: dict) -> dict | None:
         return {"level": "warn",
                 "reason": "endpoint failing that used to pass: "
                           + ", ".join(f"{k} x{v}" for k, v in new_fail.items())}
-    errs = sum(1 for e in events if e.get("error"))
-    if events and errs / len(events) >= ALERT_RATE:
+    # A request that met the deploy page is the host restarting, not a failed call, so it is
+    # out of both sides of this ratio: a run that only caught a deploy window must not read
+    # as a run with a bad error rate.
+    judged = [e for e in events if not is_deploy_page(e)]
+    errs = sum(1 for e in judged if e.get("error"))
+    if judged and errs / len(judged) >= ALERT_RATE:
         return {"level": "warn",
-                "reason": f"{errs} of {len(events)} requests failed ({errs / len(events) * 100:.0f}%)"}
+                "reason": f"{errs} of {len(judged)} requests failed ({errs / len(judged) * 100:.0f}%)"}
     return None
 
 
