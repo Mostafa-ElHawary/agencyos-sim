@@ -2051,6 +2051,23 @@ def story_campaigns(api: Api, c: Company, rng: random.Random) -> dict:
     except SimError as e:
         out["blocked"].append(f"read the campaign back: {e}")
         note_finding(f"{c.name}: a campaign the app had just created could not be read back: {e}")
+    # The detail and metrics legs above only run when the list already held a campaign,
+    # which a fresh seed never does. Exercise them on the campaign this run just made so
+    # both are covered every time.
+    if made_id:
+        try:
+            one = c.call(owner, "GET", f"/api/campaigns/{made_id}", label="campaign_detail") or {}
+            out["steps"].append({"step": "campaign detail (created)", "name": one.get("name")})
+        except SimError as e:
+            out["blocked"].append(f"campaign detail (created): {e}")
+            note_finding(f"{c.name}: a campaign the app had just created could not be opened: {e}")
+        try:
+            metrics = _rows_of(c.call(owner, "GET", f"/api/campaigns/{made_id}/metrics",
+                                      label="campaign_metrics"))
+            out["steps"].append({"step": "campaign metrics (created)", "points": len(metrics)})
+        except SimError as e:
+            out["blocked"].append(f"campaign metrics (created): {e}")
+            note_finding(f"{c.name}: campaign metrics failed for a campaign the app had just created: {e}")
     return out
 
 
