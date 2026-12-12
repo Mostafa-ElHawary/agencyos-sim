@@ -41,8 +41,8 @@ on:
         description: "workday (Cairo curve, skips overnight) | peak (force a run outside working hours)"
         default: "workday"
       workers:
-        description: "parallel workers (10..50)"
-        default: "10"
+        description: "parallel workers (2..10). 2 keeps the soak at or under ~2 requests/second, which is the ceiling while the app is being tested by hand."
+        default: "2"
       duration:
         description: "optional override: soak length in seconds (0 = use soak_minutes)"
         default: "0"
@@ -121,7 +121,7 @@ jobs:
           SOAK_MINUTES: ${{ inputs.soak_minutes || '60' }}
           DURATION_OVERRIDE: ${{ inputs.duration || '0' }}
           BUDGET_IN: ${{ inputs.max_requests || '0' }}
-          WORKERS_IN: ${{ inputs.workers || '10' }}
+          WORKERS_IN: ${{ inputs.workers || '2' }}
           PROFILE: ${{ inputs.profile || 'workday' }}
           COVER_IN: ${{ inputs.cover || 'rotate' }}
           MODULES_IN: ${{ inputs.modules || 'rotate' }}
@@ -143,9 +143,9 @@ jobs:
           fi
           EXTRA=""
           if [ "${PROFILE:-workday}" = "peak" ]; then EXTRA="--force"; fi
-          echo "soak=${SOAK}m duration=${DURATION}s budget=${BUDGET} workers=${WORKERS_IN:-10} profile=${PROFILE:-workday}"
+          echo "soak=${SOAK}m duration=${DURATION}s budget=${BUDGET} workers=${WORKERS_IN:-2} profile=${PROFILE:-workday}"
           python runner.py --mode live --all-scenarios \
-            --workers "${WORKERS_IN:-10}" \
+            --workers "${WORKERS_IN:-2}" \
             --duration "$DURATION" \
             --max-requests "$BUDGET" \
             --cover "${COVER_IN:-rotate}" \
@@ -160,7 +160,7 @@ jobs:
           # runner.py ramps the real budget from the row count: 120 requests at
           # the baseline, up to 600, halved when the app looks unavailable.
           python runner.py --mode live --all-scenarios \
-            --workers 6 --duration 240 --max-requests 600 \
+            --workers 2 --duration 240 --max-requests 600 \
             --cover "${SIM_COVER:-rotate}" \
             --modules "${SIM_MODULES:-rotate}" \
             --state-dir state --out run.json
