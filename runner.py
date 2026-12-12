@@ -4129,6 +4129,12 @@ def deploy_window(info: dict) -> str:
     fatal = str(info.get("fatal") or "")
     if fatal:
         if "503" in fatal and any(m in fatal.lower() for m in DEPLOY_MARKERS):
+            done = [e for e in (info.get("events") or []) if (e.get("status") or 0) < 400]
+            if done:
+                # real work happened before the page took the run down: keep it
+                info["inconclusive"] = (f"the run was stopped part way by the app's deploy page "
+                                        f"({len(done)} request(s) had already succeeded)")
+                return ""
             return "the run stopped on the app's deploy page (503 site is being updated)"
         return ""
     events = info.get("events") or []
