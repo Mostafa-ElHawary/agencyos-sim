@@ -1977,14 +1977,9 @@ def warmup(api: Api) -> dict:
 
 STORY_ROTATION = ("permission", "hr", "client", "signup")
 
-# Two app limits the signup story has to live inside. The test server delivers no
-# invitation mail, so after two invitations are accepted by the API and never
-# arrive, the rest of the run stops paying the inbox wait. And the app allows five
-# owner signups per hour per IP, so the sixth is not attempted at all. Both counters
-# are run-scoped on purpose: a working mail sender or a later hour heals itself
-# without a config change, and neither is ever read as a product failure.
-MAIL = {"silent": 0, "down": False}
-MAIL_SILENT_LIMIT = 2
+# The app allows five owner signups per hour per IP, so the sixth is not attempted
+# at all. Run-scoped on purpose: a later hour heals itself without a config change,
+# and a skipped attempt is never read as a product failure.
 SIGNUPS = {"done": 0}
 SIGNUP_PER_HOUR = 5
 
@@ -2520,9 +2515,10 @@ class Mailbox:
 def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
     """A new company registers, invites a teammate, and is proven isolated.
 
-    The invitation accept leg needs the token that only goes out by email; with
-    @*.test addresses there is no mailbox to read, so that leg is reported as
-    blocked rather than faked.
+    The invitation accept leg needs the token the accept link carries. The test host
+    has no mail sender configured, so no invitation email is ever sent: the token is
+    read from the agency's invitation list instead, and the report records the email
+    leg as not attempted rather than pretending an invitation was delivered.
     """
     out: dict = {"against": c.name, "steps": [], "blocked": []}
     stamp = int(time.time())
@@ -2544,13 +2540,10 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
         privacy = str(pol.get("privacyVersion") or privacy)
     except SimError:
         pass
-    box = None
-    try:
-        box = Mailbox(f"sim-{stamp}-{secrets.token_hex(3)}")
-        invitee = box.address
-    except SimError as e:
-        invitee = f"sim-member-{stamp}@sim.test"
-        out["blocked"].append(f"disposable mailbox unavailable ({e}); the accept leg cannot be read")
+    # No mailbox: the host has no mail sender configured, so no invitation email is
+    # ever sent. The token comes from the agency's own invitation list instead, and
+    # the report says the email leg was not attempted so it cannot read as delivered.
+    invitee = f"sim-member-{stamp}@sim.test"
     try:
         reg = api.request("POST", "/api/identity/auth/register/owner",
                           payload={"firstName": "SIM", "lastName": f"Signup{stamp}",
@@ -2607,25 +2600,36 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
     except SimError as e:
         out["blocked"].append(f"context: {e}")
         return out
-    if agency and MAIL["down"]:
-        out["blocked"].append(
-            f"invite leg not attempted: {MAIL['silent']} invitations this run were accepted by the "
-            f"app and never delivered, so the email leg is skipped for the rest of the run")
-    elif agency:
+    if agency:
         try:
             inv = api.request("POST", f"/api/tenant/agencies/{agency}/invitations/team-member",
                               token=tok, payload={"email": invitee, "role": "Team Member"},
                               write=True, label="invite_member", actor=email, role="New owner",
                               obj=invitee)
             out["steps"].append({"step": "invite", "invitationId": (inv or {}).get("invitationId")})
-            # Short wait on purpose: when the server sends nothing, 120 s per episode
-            # bought nothing but a longer wall. Two silent invites settle it for the run.
-            accept_token = box.wait_for_token(timeout=25.0) if box else None
+            invitation_id = (inv or {}).get("invitationId")
+            out["blocked"].append(
+                "invitation email not attempted: the host has no mail sender configured, "
+                "so the invitation token was read from the agency's invitation list")
+            # [SCRIPT-INVITE] The list endpoint returns the invitation token, which is
+            # what the accept link carries. Reading it here makes the accept leg real on
+            # a host that cannot send mail, without pretending an email went out.
+            accept_token = None
+            try:
+                listed = api.request("GET", f"/api/tenant/agencies/{agency}/invitations", token=tok,
+                                     label="invitation_list", actor=email, role="New owner")
+                rows = listed if isinstance(listed, list) else ((listed or {}).get("items") or [])
+                for row in rows:
+                    same_id = str(row.get("id")).lower() == str(invitation_id).lower()
+                    if same_id or row.get("email") == invitee:
+                        accept_token = row.get("token") or None
+                        if accept_token:
+                            break
+            except SimError as e:
+                out["blocked"].append(f"invitation list: {e}")
             if not accept_token:
-                MAIL["silent"] += 1
-                if MAIL["silent"] >= MAIL_SILENT_LIMIT:
-                    MAIL["down"] = True
-                out["blocked"].append(f"accept invitation: no invite email reached {invitee}")
+                out["blocked"].append(
+                    f"accept invitation: the invitation list returned no token for {invitee}")
             else:
                 pwd = "Sim-" + secrets.token_hex(8)      # never printed, never stored
                 try:
