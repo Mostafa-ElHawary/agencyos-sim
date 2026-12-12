@@ -1984,7 +1984,157 @@ def warmup(api: Api) -> dict:
     return {"status": status, "ms": ms, "cold": ms >= COLD_MS}
 
 
-STORY_ROTATION = ("permission", "hr", "client", "signup")
+def story_campaigns(api: Api, c: Company, rng: random.Random) -> dict:
+    """Campaigns end to end: the list, one campaign, its metrics, then a create with
+    a read-back. The soak had no campaigns coverage at all, so a merge that broke the
+    module could go out green.
+    """
+    out: dict = {"against": c.name, "story": "campaigns", "steps": [], "blocked": []}
+    owner = c.personas[0]["email"]
+    stamp = int(time.time())
+    try:
+        rows = _rows_of(c.call(owner, "GET", "/api/campaigns", label="campaigns_list"))
+        out["steps"].append({"step": "list campaigns", "rows": len(rows)})
+    except SimError as e:
+        out["blocked"].append(f"list campaigns: {e}")
+        note_finding(f"{c.name}: the owner could not list campaigns: {e}")
+        return out
+    if rows:
+        first = rows[0].get("id")
+        try:
+            one = c.call(owner, "GET", f"/api/campaigns/{first}", label="campaign_detail") or {}
+            out["steps"].append({"step": "campaign detail", "name": one.get("name")})
+        except SimError as e:
+            out["blocked"].append(f"campaign detail: {e}")
+            note_finding(f"{c.name}: a campaign in the list could not be opened: {e}")
+        try:
+            metrics = _rows_of(c.call(owner, "GET", f"/api/campaigns/{first}/metrics",
+                                      label="campaign_metrics"))
+            out["steps"].append({"step": "campaign metrics", "points": len(metrics)})
+        except SimError as e:
+            out["blocked"].append(f"campaign metrics: {e}")
+            note_finding(f"{c.name}: campaign metrics failed for a campaign that exists: {e}")
+    project = client = None
+    try:
+        # Campaigns need a project and a client. Projects are workspace-scoped, so this
+        # uses the same helper the task story does: take one the persona can reach, or
+        # create one with a client from this agency.
+        project, client = _seed_project(c, rng, owner)
+    except SimError as e:
+        out["blocked"].append(f"prepare a project for the campaign: {e}")
+    if not (project and client):
+        out["steps"].append({"step": "create campaign",
+                             "result": "skipped: no project with a client to attach a campaign to"})
+        return out
+    body = {"name": f"{MARK}campaign-{stamp}", "description": "SIM campaign",
+            "clientAccountId": client, "projectId": project, "platform": "Instagram",
+            "type": "LeadGeneration", "budget": 1000, "currency": c.currency,
+            "startDate": datetime.now(UTC).isoformat(),
+            "endDate": (datetime.now(UTC) + timedelta(days=30)).isoformat()}
+    try:
+        made = c.call(owner, "POST", "/api/campaigns", body, write=True,
+                      label="campaign_create") or {}
+        made_id = made.get("id")
+        out["steps"].append({"step": "create campaign", "id": made_id, "name": made.get("name")})
+    except SimError as e:
+        out["blocked"].append(f"create campaign: {e}")
+        note_finding(f"{c.name}: the owner could not create a campaign: {e}")
+        return out
+    try:
+        back = c.call(owner, "GET", f"/api/campaigns/{made_id}", label="campaign_readback") or {}
+        same = back.get("name") == body["name"]
+        out["steps"].append({"step": "read the campaign back",
+                             "result": "ok" if same else f"name came back as {back.get('name')!r}"})
+        if not same:
+            note_finding(f"{c.name}: a campaign was created as {body['name']!r} and read back "
+                         f"as {back.get('name')!r}")
+    except SimError as e:
+        out["blocked"].append(f"read the campaign back: {e}")
+        note_finding(f"{c.name}: a campaign the app had just created could not be read back: {e}")
+    return out
+
+
+# One stable question per run: it asks what the assistant can do, so the answer does not
+# depend on rows the soak keeps changing, and it proposes no action.
+AI_QUESTION = "What can you help me with in this workspace?"
+AI_ANSWER_TIMEOUT = 90.0
+AI_POLL_SECONDS = 3.0
+
+
+def story_ai_chat(api: Api, c: Company, rng: random.Random) -> dict:
+    """One question to the assistant, measured end to end: from sending it to the
+    answer landing in the conversation.
+
+    A turn that is accepted and never answered is a FAIL, not a skip: that dead turn
+    is the bug this story exists to catch, and a harness that called it success would
+    hide it.
+    """
+    out: dict = {"against": c.name, "story": "ai_chat", "steps": [], "blocked": [],
+                 "turns": []}
+    owner = c.personas[0]["email"]
+    sent = time.time()
+    try:
+        reply = c.call(owner, "POST", "/api/ai/chat", {"message": AI_QUESTION, "conversationId": None},
+                       write=True, label="ai_chat_send") or {}
+    except SimError as e:
+        out["blocked"].append(f"send the question: {e}")
+        note_finding(f"{c.name}: the assistant refused the question outright: {e}")
+        return out
+    conversation = reply.get("conversationId")
+    text = (reply.get("text") or "").strip()
+    reply_type = reply.get("replyType") or ""
+    landed_at = time.time() if text else None
+    messages_seen = 0
+    fields_ok = True
+    if landed_at is None and conversation:
+        deadline = sent + AI_ANSWER_TIMEOUT
+        while time.time() < deadline:
+            time.sleep(AI_POLL_SECONDS)
+            try:
+                history = _rows_of(c.call(owner, "GET", f"/api/ai/chat/{conversation}/history",
+                                          label="ai_chat_history"))
+            except SimError:
+                continue
+            messages_seen = len(history)
+            for m in history:
+                if str(m.get("role") or "").lower() != "assistant":
+                    continue
+                when = str(m.get("createdAtUtc") or m.get("createdAt") or "")
+                body = (m.get("content") or "").strip()
+                if not body or not when:
+                    fields_ok = False
+                    continue
+                try:
+                    if datetime.fromisoformat(when.replace("Z", "+00:00")).timestamp() < sent - 1:
+                        continue
+                except ValueError:
+                    continue
+                landed_at = time.time()
+                break
+            if landed_at:
+                break
+    if landed_at is None:
+        out["blocked"].append(
+            f"dead turn: the question was accepted (conversation {conversation or 'none'}) and no "
+            f"answer landed within {int(AI_ANSWER_TIMEOUT)} s")
+        note_finding(f"{c.name}: the assistant accepted a question and never answered it "
+                     f"(dead turn after {int(AI_ANSWER_TIMEOUT)} s, {messages_seen} messages in the "
+                     f"conversation). This is a failure, not a skip.")
+        return out
+    seconds = round(landed_at - sent, 2)
+    out["turns"].append({"company": c.name, "seconds": seconds, "replyType": reply_type,
+                         "answeredInline": bool(text)})
+    out["steps"].append({"step": "question answered", "seconds": seconds,
+                         "replyType": reply_type or "inline"})
+    ai_turn_record({"at": datetime.now(timezone.utc).isoformat(), "company": c.name,
+                    "seconds": seconds, "replyType": reply_type})
+    if not fields_ok:
+        note_finding(f"{c.name}: an assistant answer arrived with no role or no timestamp, which "
+                     "is what the direction/time change was meant to fix")
+    return out
+
+
+STORY_ROTATION = ("permission", "hr", "client", "signup", "campaigns", "ai_chat")
 
 # The app allows five owner signups per hour per IP, so the sixth is not attempted
 # at all. Run-scoped on purpose: a later hour heals itself without a config change,
@@ -2018,6 +2168,10 @@ def run_story_set(api: Api, companies: list[Company], slot: int, args) -> list:
                 out.append(story_hr_window(c, random.Random(random.random())))
             elif name == "client":
                 out.append(story_client_thread(c, random.Random(random.random())))
+            elif name == "campaigns":
+                out.append(story_campaigns(api, c, random.Random(random.random())))
+            elif name == "ai_chat":
+                out.append(story_ai_chat(api, c, random.Random(random.random())))
             else:
                 out.append(story_signup(api, c, random.Random(random.random())))
         except Exception as e:  # noqa: BLE001
@@ -3277,6 +3431,32 @@ def story_client_thread(c: Company, rng: random.Random) -> dict:
 
 
 def mode_seed(api: Api, companies: list[Company], args) -> dict:
+    only_story = getattr(args, "only_story", "")
+    if only_story:
+        named = {"campaigns": story_campaigns, "ai_chat": story_ai_chat,
+                 "client": lambda a, c, r: story_client_thread(c, r),
+                 "hr": lambda a, c, r: story_hr_window(c, r),
+                 "permission": lambda a, c, r: story_permission_revocation(c, r)}
+        if only_story not in named:
+            print(f"unknown story {only_story!r}; known: {', '.join(sorted(named))}", flush=True)
+            return {"mode": "seed", "onlyStory": only_story, "fatal": "unknown story"}
+        info = {"mode": "seed", "onlyStory": only_story}
+        rows = []
+        for c in companies:
+            try:
+                rows.append(named[only_story](api, c, random.Random(hash(c.name) & 0xFFFF)))
+            except Exception as e:  # noqa: BLE001
+                rows.append({"against": c.name, "blocked": [f"harness error: {type(e).__name__}: {e}"],
+                             "steps": []})
+        info["story"] = rows
+        for row in rows:
+            print(f"\n== {only_story}: {row.get('against')}", flush=True)
+            for st in row.get("steps", []):
+                print(f"  {st}", flush=True)
+            for b in row.get("blocked", []):
+                print(f"  blocked: {b}", flush=True)
+        info["findings"] = list(FINDINGS)
+        return info
     if getattr(args, "only_signup", False):
         info = {"mode": "seed", "onlySignup": True}
         info["signup"] = [story_signup(api, c, random.Random(hash(c.name) & 0xFFFF)) for c in companies]
@@ -3494,9 +3674,47 @@ BUSINESS_TABLES = (("crm", "ClientAccounts"), ("crm", "Leads"), ("projects", "Pr
 
 
 def set_state_dir(path: str) -> None:
-    """Point the signup ledger at the run's state directory."""
-    global SIGNUP_ARTIFACTS
+    """Point the signup ledger and the assistant-turn ledger at the run's state directory."""
+    global SIGNUP_ARTIFACTS, AI_TURNS
     SIGNUP_ARTIFACTS = Path(path) / "signup-artifacts.json"
+    AI_TURNS = Path(path) / "ai-turns.jsonl"
+
+
+AI_TURNS: Path = Path("ai-turns.jsonl")
+
+
+def ai_turn_record(entry: dict) -> None:
+    """Append one assistant turn to the rolling ledger the report reads."""
+    try:
+        AI_TURNS.parent.mkdir(parents=True, exist_ok=True)
+        with open(AI_TURNS, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+    except OSError:
+        pass
+
+
+def ai_turn_seconds(hours: int = 24) -> list[float]:
+    """Turn durations in the window: question sent to the answer landing."""
+    if not AI_TURNS.exists():
+        return []
+    cut = datetime.now(timezone.utc) - timedelta(hours=hours)
+    out: list[float] = []
+    try:
+        with open(AI_TURNS, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                    at = datetime.fromisoformat(str(row.get("at")))
+                    if at >= cut and row.get("seconds") is not None:
+                        out.append(float(row["seconds"]))
+                except (ValueError, TypeError):
+                    continue
+    except OSError:
+        return []
+    return out
 
 
 def _psql(sql: str) -> tuple[int, str]:
@@ -4326,6 +4544,10 @@ def run_report_markdown(info: dict, counts: dict | None = None,
              f"request budget {info.get('budget', '-')} at load weight {info.get('weight', '-')}",
              f"- latency across the run: p50 {p50}ms, p95 {p95}ms"
              + (f" (previous run p50 {pp50}ms, p95 {pp95}ms)" if prev_events else " (first run)")]
+    ai_secs = ai_turn_seconds(24)
+    if ai_secs:
+        lines.append(f"- assistant turn, question sent to answer landed: p50 {pct(ai_secs, 0.5):.1f}s, "
+                     f"p95 {pct(ai_secs, 0.95):.1f}s over {len(ai_secs)} turn(s) in 24 h")
     by_company: dict = {}
     for e in events:
         comp = e.get("company") or ""
@@ -4715,6 +4937,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--force", action="store_true", help="run even in the overnight idle window")
     ap.add_argument("--only-signup", action="store_true",
                     help="seed mode: run only the signup story")
+    ap.add_argument("--only-story", default="",
+                    help="seed mode: run one named story for every company "
+                         "(campaigns, ai_chat, client, hr, permission)")
     ap.add_argument("--only-cycle", action="store_true",
                     help="seed mode: run only the permission grant/act/revoke cycle")
     ap.add_argument("--no-notify", action="store_true",
