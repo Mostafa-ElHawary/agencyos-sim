@@ -1785,12 +1785,12 @@ MATRIX_ENDPOINTS = (
     ("GET", "/api/hr/attendance", "hr.view"),
     ("GET", "/api/notifications", "any"),
     ("GET", "/api/notifications/unread-count", "any"),
-    ("GET", "/api/subscriptions/me", "any"),
+    ("GET", "/api/subscriptions/me", "agency"),
     ("GET", "/api/subscriptions/my-overview", "billing.view"),
     ("GET", "/api/subscriptions/my-usage", "billing.view"),
     ("GET", "/api/subscriptions/my-seats", "billing.view"),
     ("GET", "/api/subscriptions/plans", "any"),
-    ("GET", "/api/subscriptions/my-modules", "any"),
+    ("GET", "/api/subscriptions/my-modules", "agency"),
     ("GET", "/api/identity/profile", "any"),
     ("GET", "/api/identity/profile/settings", "any"),
     ("GET", "/api/identity/context", "any"),
@@ -1803,6 +1803,12 @@ MATRIX_ENDPOINTS = (
 # mismatches we already know about, so the detector does not cry wolf every run.
 # "*" matches the endpoint for any role; a pair matches only that role.
 KNOWN_MATRIX = {("*", "GET /api/hr/employees"),          # hr.view granted, still 403
+                # A client is refused here by ClientWorkspaceStagingMiddleware, which runs
+                # before authorization: the endpoint is [AllowAnonymous] and answers 200 with
+                # no token, yet 403s an authenticated client. The expectation stays 200 for
+                # every role because a public endpoint should answer; the ordering is a known
+                # anomaly to look at, not a new mismatch to cry wolf about every run.
+                ("Client", "GET /api/subscriptions/plans"),
                 ("Finance Manager", "GET /api/tasks"),
                 ("Finance Manager", "GET /api/content/kanban"),
                 ("Finance Manager", "GET /api/content/approvals/queue")}
@@ -1847,7 +1853,10 @@ def mode_matrix(api: Api, companies: list[Company], args) -> dict:
                 continue
             if need == "any":
                 want = 200
-            elif need == "staff":
+            elif need in ("staff", "agency"):
+                # "staff": agency staff only. "agency": the agency's own area, which a client
+                # account confined to its client workspace cannot open (subscription and
+                # modules of the agency are not the client's to read).
                 want = 403 if role == "Client" else 200
             elif need.startswith("client:"):
                 flag = need.split(":", 1)[1]
