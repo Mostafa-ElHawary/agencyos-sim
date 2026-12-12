@@ -1895,6 +1895,9 @@ def matrix_report_markdown(info: dict) -> str:
         lines.append(f"- deploy pages: {info['deploy_pages']} requests hit the app's "
                      f"deploy page (503 site is being updated) - host recycle or deploy, "
                      f"not an app defect")
+    if info.get("inconclusive"):
+        lines.append(f"- **inconclusive**: {info['inconclusive']} - the numbers are kept, "
+                     f"but a step that overlaps a deploy window is not a defect signal")
     if info.get("fatal"):
         lines.append(f"- **run failed**: {info['fatal']}")
     lines.append("")
@@ -4054,7 +4057,8 @@ NETWORK_CODES = ("network", "timeout", "timed out", "connection", "urlerror", "s
 # The app answers 503 with its own page while a deploy swaps the site. A run that
 # only saw that page was not exercising the app at all, so it is recorded as
 # skipped-due-to-deploy, never as a failed run or an app defect.
-DEPLOY_MARKERS = ("site is being updated", "deploying ", "back in a minute")
+DEPLOY_MARKERS = ("site is being updated", "deploying ", "back in a minute",
+                  "app_offline", "temporarily unavailable")
 
 
 def is_deploy_page(e: dict) -> bool:
@@ -4298,6 +4302,9 @@ def run_report_markdown(info: dict, counts: dict | None = None,
         lines.append(f"- deploy pages: {info['deploy_pages']} requests hit the app's "
                      f"deploy page (503 site is being updated) - host recycle or deploy, "
                      f"not an app defect")
+    if info.get("inconclusive"):
+        lines.append(f"- **inconclusive**: {info['inconclusive']} - the numbers are kept, "
+                     f"but a step that overlaps a deploy window is not a defect signal")
     if info.get("fatal"):
         lines.append(f"- **run failed**: {info['fatal']}")
     if info.get("skipped"):
@@ -4714,7 +4721,10 @@ def main(argv: list[str]) -> int:
         info["skipped_deploy"] = window
         info["fatal"] = ""
     elif deploy_pages(info):
-        info["deploy_pages"] = len(deploy_pages(info))
+        pages = len(deploy_pages(info))
+        info["deploy_pages"] = pages
+        info["inconclusive"] = (f"this run overlapped a deploy window ({pages} request(s) "
+                                f"got the deploy page)")
     # narrative first: one plain sentence per call, failures inline where they happened
     info["narrative"] = narrative_lines(summ["events"])
     info["findings"] = list(FINDINGS)
