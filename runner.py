@@ -4481,7 +4481,13 @@ def status_mix(events: list[dict]) -> dict:
 
 
 def previous_run(state_dir: Path) -> dict | None:
-    live = [h for h in read_history(state_dir) if h.get("mode") == "live" and h.get("events")]
+    """The last run that actually exercised the app.
+
+    A run stopped by a deploy window is not a baseline: comparing against its few
+    requests made the next clean run read as a latency jump.
+    """
+    live = [h for h in read_history(state_dir)
+            if h.get("mode") == "live" and h.get("events") and not h.get("skipped_deploy")]
     return live[-1] if live else None
 
 
