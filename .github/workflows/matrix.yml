@@ -27,6 +27,9 @@ env:
   # Use it only when a company's logins are known broken, so a bad password cannot
   # fail the whole run and lock the accounts with repeated sign-ins.
   SIM_SKIP_COMPANIES: ""
+  # Deploy window main announced for this run, as "start/end" ISO-8601 (UTC).
+  # A run whose wall overlaps it is labelled inconclusive, not a defect.
+  SIM_DEPLOY_WINDOW: ${{ vars.SIM_DEPLOY_WINDOW }}
   SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
   NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
   NOTION_PAGE_ID: ${{ secrets.NOTION_PAGE_ID }}

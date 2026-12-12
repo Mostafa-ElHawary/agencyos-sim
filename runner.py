@@ -1898,6 +1898,9 @@ def matrix_report_markdown(info: dict) -> str:
     if info.get("inconclusive"):
         lines.append(f"- **inconclusive**: {info['inconclusive']} - the numbers are kept, "
                      f"but a step that overlaps a deploy window is not a defect signal")
+    if info.get("unexplained"):
+        lines.append(f"- **unexplained**: {info['unexplained']} - reported to main, "
+                     f"not recorded as a defect")
     if info.get("fatal"):
         lines.append(f"- **run failed**: {info['fatal']}")
     lines.append("")
@@ -4068,6 +4071,50 @@ def is_deploy_page(e: dict) -> bool:
     return any(m in body for m in DEPLOY_MARKERS)
 
 
+UNEXPLAINED_WALL_S = 900      # a run this much longer than usual needs an explanation
+
+
+def announced_window(started: str, finished: str) -> str:
+    """Reason when the run overlapped a deploy window main announced.
+
+    main announces each deploy before it happens; SIM_DEPLOY_WINDOW carries it as
+    "start/end" ISO-8601. The announced window is the primary marker: a run inside
+    it is inconclusive even when it never saw the deploy page, which covers the
+    deploys that only reset connections.
+    """
+    raw = os.environ.get("SIM_DEPLOY_WINDOW", "").strip()
+    if "/" not in raw:
+        return ""
+    a, b = [x.strip() for x in raw.split("/", 1)]
+    try:
+        wa = datetime.fromisoformat(a.replace("Z", "+00:00"))
+        wb = datetime.fromisoformat(b.replace("Z", "+00:00"))
+        s = datetime.fromisoformat(started.replace("Z", "+00:00"))
+        f = datetime.fromisoformat(finished.replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    if s <= wb and f >= wa:
+        return f"the run overlapped the announced deploy window {a} to {b}"
+    return ""
+
+
+def unexplained_slow(info: dict, started: str, finished: str) -> str:
+    """Dropped connections plus a far-over wall, with no window to blame for it."""
+    drops = [e for e in (info.get("events") or [])
+             if e.get("error") and e.get("status") in (0, None)]
+    if not drops:
+        return ""
+    try:
+        wall = (datetime.fromisoformat(finished.replace("Z", "+00:00"))
+                - datetime.fromisoformat(started.replace("Z", "+00:00"))).total_seconds()
+    except ValueError:
+        return ""
+    if wall < UNEXPLAINED_WALL_S:
+        return ""
+    return (f"unexplained: possible unannounced deploy or host restart "
+            f"({len(drops)} dropped connection(s), wall {int(wall)}s)")
+
+
 def deploy_pages(info: dict) -> list[dict]:
     return [e for e in (info.get("events") or []) if is_deploy_page(e)]
 
@@ -4305,6 +4352,9 @@ def run_report_markdown(info: dict, counts: dict | None = None,
     if info.get("inconclusive"):
         lines.append(f"- **inconclusive**: {info['inconclusive']} - the numbers are kept, "
                      f"but a step that overlaps a deploy window is not a defect signal")
+    if info.get("unexplained"):
+        lines.append(f"- **unexplained**: {info['unexplained']} - reported to main, "
+                     f"not recorded as a defect")
     if info.get("fatal"):
         lines.append(f"- **run failed**: {info['fatal']}")
     if info.get("skipped"):
@@ -4736,6 +4786,13 @@ def main(argv: list[str]) -> int:
         pass
     # the run is over: stamp the finish time before anything renders a report
     info["finished_at"] = datetime.now(UTC).isoformat()
+    announced = announced_window(started, info["finished_at"])
+    if announced and not info.get("skipped_deploy"):
+        info["inconclusive"] = announced
+    elif not (info.get("inconclusive") or info.get("skipped_deploy")):
+        why = unexplained_slow(info, started, info["finished_at"])
+        if why:
+            info["unexplained"] = why
     if args.mode == "live":
         # one report per run: written next to the run JSON, appended to Notion,
         # and pushed to Slack only when the run itself went wrong
