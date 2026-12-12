@@ -1898,6 +1898,17 @@ def warmup(api: Api) -> dict:
 
 STORY_ROTATION = ("permission", "hr", "client", "signup")
 
+# Two app limits the signup story has to live inside. The test server delivers no
+# invitation mail, so after two invitations are accepted by the API and never
+# arrive, the rest of the run stops paying the inbox wait. And the app allows five
+# owner signups per hour per IP, so the sixth is not attempted at all. Both counters
+# are run-scoped on purpose: a working mail sender or a later hour heals itself
+# without a config change, and neither is ever read as a product failure.
+MAIL = {"silent": 0, "down": False}
+MAIL_SILENT_LIMIT = 2
+SIGNUPS = {"done": 0}
+SIGNUP_PER_HOUR = 5
+
 
 def run_story_set(api: Api, companies: list[Company], slot: int, args) -> list:
     """One story per live run, rotated by the hour, so a widened harness stays
@@ -2438,6 +2449,14 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
     stamp = int(time.time())
     email = f"sim-owner-{stamp}@sim.test"
     password = "Sim-" + secrets.token_hex(8)          # never stored, never printed
+    if SIGNUPS["done"] >= SIGNUP_PER_HOUR:
+        out["blocked"].append(
+            f"signup leg not attempted: the app allows {SIGNUP_PER_HOUR} owner signups per hour "
+            f"per IP and this run already used {SIGNUPS['done']}")
+        return out
+    # Counted before the call: a failed attempt still spends the hour's budget, and
+    # going over it only earns a 429 the app will not accept anyway.
+    SIGNUPS["done"] += 1
     terms, privacy = "1", "1"
     try:
         pol = api.request("GET", "/api/identity/signup-policy", label="signup_policy",
@@ -2509,15 +2528,24 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
     except SimError as e:
         out["blocked"].append(f"context: {e}")
         return out
-    if agency:
+    if agency and MAIL["down"]:
+        out["blocked"].append(
+            f"invite leg not attempted: {MAIL['silent']} invitations this run were accepted by the "
+            f"app and never delivered, so the email leg is skipped for the rest of the run")
+    elif agency:
         try:
             inv = api.request("POST", f"/api/tenant/agencies/{agency}/invitations/team-member",
                               token=tok, payload={"email": invitee, "role": "Team Member"},
                               write=True, label="invite_member", actor=email, role="New owner",
                               obj=invitee)
             out["steps"].append({"step": "invite", "invitationId": (inv or {}).get("invitationId")})
-            accept_token = box.wait_for_token() if box else None
+            # Short wait on purpose: when the server sends nothing, 120 s per episode
+            # bought nothing but a longer wall. Two silent invites settle it for the run.
+            accept_token = box.wait_for_token(timeout=25.0) if box else None
             if not accept_token:
+                MAIL["silent"] += 1
+                if MAIL["silent"] >= MAIL_SILENT_LIMIT:
+                    MAIL["down"] = True
                 out["blocked"].append(f"accept invitation: no invite email reached {invitee}")
             else:
                 pwd = "Sim-" + secrets.token_hex(8)      # never printed, never stored
