@@ -5029,6 +5029,14 @@ def main(argv: list[str]) -> int:
         info["deploy_pages"] = pages
         info["inconclusive"] = (f"this run overlapped a deploy window ({pages} request(s) "
                                 f"got the deploy page)")
+        # [2026-12-12] A deploy page is a window, not a failure. When the run's fatal error IS
+        # the deploy page (503 plus a known marker), clear it here so the workflow exits clean
+        # and a host restart never reads as a broken app or stops the daily reports. Any other
+        # fatal is left alone.
+        fatal_now = str(info.get("fatal") or "")
+        if fatal_now and "503" in fatal_now and any(m in fatal_now.lower() for m in DEPLOY_MARKERS):
+            info["deploy_stopped"] = fatal_now
+            info["fatal"] = ""
     # narrative first: one plain sentence per call, failures inline where they happened
     info["narrative"] = narrative_lines(summ["events"])
     info["findings"] = list(FINDINGS)
