@@ -2628,8 +2628,14 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
             except SimError as e:
                 out["blocked"].append(f"invitation list: {e}")
             if not accept_token:
+                # Settled 2026-12-12: the invitation list blanks the token by design (app
+                # FIX T6), the row keeps only its hash, and resend does not reissue one, so
+                # without a mail sender on the host the raw token exists nowhere. Recorded as
+                # impossible, not as a failure, and it costs the run nothing.
                 out["blocked"].append(
-                    f"accept invitation: the invitation list returned no token for {invitee}")
+                    "accept invitation not attemptable: no invitation email is sent (no mail "
+                    "sender on host) and the app returns no invitation token by design, so the "
+                    "accept leg cannot run on this host")
             else:
                 pwd = "Sim-" + secrets.token_hex(8)      # never printed, never stored
                 try:
