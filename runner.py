@@ -4298,7 +4298,11 @@ NETWORK_CODES = ("network", "timeout", "timed out", "connection", "urlerror", "s
 # only saw that page was not exercising the app at all, so it is recorded as
 # skipped-due-to-deploy, never as a failed run or an app defect.
 DEPLOY_MARKERS = ("site is being updated", "deploying ", "back in a minute",
-                  "app_offline", "temporarily unavailable")
+                  "app_offline", "temporarily unavailable",
+                  # [2026-12-12] the host also answers 503 with a bare page whose whole body is
+                  # "<h1>Updating</h1>". A run that hit it was recorded as a failed run until
+                  # this marker existed, which is the one thing this list is meant to prevent.
+                  "<h1>updating")
 
 
 def is_deploy_page(e: dict) -> bool:
