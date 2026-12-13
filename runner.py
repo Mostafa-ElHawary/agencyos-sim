@@ -2095,7 +2095,15 @@ def story_ai_chat(api: Api, c: Company, rng: random.Random) -> dict:
                        write=True, label="ai_chat_send") or {}
     except SimError as e:
         out["blocked"].append(f"send the question: {e}")
-        note_finding(f"{c.name}: the assistant refused the question outright: {e}")
+        # A timeout is not a refusal: the request got no response at all, which is a
+        # different defect from the app answering with an error. Say which one it was
+        # so the report cannot send anyone chasing the wrong cause.
+        msg = str(e)
+        if "TimeoutError" in msg or "timed out" in msg.lower() or " -> 0 " in msg:
+            note_finding(f"{c.name}: POST /api/ai/chat got no response within the client "
+                         f"timeout, so the turn never started ({msg.strip()})")
+        else:
+            note_finding(f"{c.name}: the assistant refused the question outright: {msg.strip()}")
         return out
     conversation = reply.get("conversationId")
     text = (reply.get("text") or "").strip()
