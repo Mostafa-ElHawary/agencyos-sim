@@ -2082,33 +2082,25 @@ AI_ANSWER_TIMEOUT = 90.0
 AI_POLL_SECONDS = 3.0
 
 
-def story_ai_chat(api: Api, c: Company, rng: random.Random) -> dict:
-    """One question to the assistant, measured end to end: from sending it to the
-    answer landing in the conversation.
+def _ai_ask(c: "Company", owner: str, question: str) -> dict:
+    """One turn: send the question, wait for the answer, report what came back.
 
     A turn that is accepted and never answered is a FAIL, not a skip: that dead turn
     is the bug this story exists to catch, and a harness that called it success would
     hide it.
     """
-    out: dict = {"against": c.name, "story": "ai_chat", "steps": [], "blocked": [],
-                 "turns": []}
-    owner = c.personas[0]["email"]
     sent = time.time()
     try:
-        reply = c.call(owner, "POST", "/api/ai/chat", {"message": AI_QUESTION, "conversationId": None},
+        reply = c.call(owner, "POST", "/api/ai/chat", {"message": question, "conversationId": None},
                        write=True, label="ai_chat_send", timeout=AI_SEND_TIMEOUT) or {}
     except SimError as e:
-        out["blocked"].append(f"send the question: {e}")
         # A timeout is not a refusal: the request got no response at all, which is a
         # different defect from the app answering with an error. Say which one it was
         # so the report cannot send anyone chasing the wrong cause.
         msg = str(e)
-        if "TimeoutError" in msg or "timed out" in msg.lower() or " -> 0 " in msg:
-            note_finding(f"{c.name}: POST /api/ai/chat got no response within the client "
-                         f"timeout, so the turn never started ({msg.strip()})")
-        else:
-            note_finding(f"{c.name}: the assistant refused the question outright: {msg.strip()}")
-        return out
+        kind = ("timeout" if ("TimeoutError" in msg or "timed out" in msg.lower() or " -> 0 " in msg)
+                else "refused")
+        return {"error": msg.strip(), "errorKind": kind, "question": question}
     conversation = reply.get("conversationId")
     text = (reply.get("text") or "").strip()
     reply_type = reply.get("replyType") or ""
@@ -2143,23 +2135,76 @@ def story_ai_chat(api: Api, c: Company, rng: random.Random) -> dict:
             if landed_at:
                 break
     if landed_at is None:
-        out["blocked"].append(
-            f"dead turn: the question was accepted (conversation {conversation or 'none'}) and no "
-            f"answer landed within {int(AI_ANSWER_TIMEOUT)} s")
-        note_finding(f"{c.name}: the assistant accepted a question and never answered it "
-                     f"(dead turn after {int(AI_ANSWER_TIMEOUT)} s, {messages_seen} messages in the "
-                     f"conversation). This is a failure, not a skip.")
-        return out
-    seconds = round(landed_at - sent, 2)
-    out["turns"].append({"company": c.name, "seconds": seconds, "replyType": reply_type,
-                         "answeredInline": bool(text)})
-    out["steps"].append({"step": "question answered", "seconds": seconds,
-                         "replyType": reply_type or "inline"})
-    ai_turn_record({"at": datetime.now(timezone.utc).isoformat(), "company": c.name,
-                    "seconds": seconds, "replyType": reply_type})
-    if not fields_ok:
-        note_finding(f"{c.name}: an assistant answer arrived with no role or no timestamp, which "
-                     "is what the direction/time change was meant to fix")
+        return {"error": (f"dead turn: the question was accepted (conversation "
+                          f"{conversation or 'none'}) and no answer landed within "
+                          f"{int(AI_ANSWER_TIMEOUT)} s"),
+                "errorKind": "dead turn", "question": question, "messagesSeen": messages_seen}
+    return {"seconds": round(landed_at - sent, 2), "replyType": reply_type,
+            "answeredInline": bool(text), "fieldsOk": fields_ok, "question": question,
+            "text": text[:200]}
+
+
+# What the assistant should come back with, and why. The capability question can only
+# be prose, so it is the one turn where unverified_answer is the expected label; the
+# grounded count has to read records and must come back as "answer", or the grounded
+# path is not being exercised at all.
+AI_TURN_SET = (
+    {"kind": "capability", "question": "What can you help me with in this workspace?",
+     "expect": ("unverified_answer",),
+     "why": "a capability question has no record to ground, so prose is the right shape"},
+    {"kind": "grounded count", "question": "How many clients do we have in this workspace?",
+     "expect": ("answer",),
+     "why": "it has to read the client records, so it must come back as a grounded answer"},
+    {"kind": "act decision", "question": "Create a task called SIM-chat-probe due tomorrow.",
+     "expect": ("action_proposal", "action_result"),
+     "why": "a write comes back as a protected preview, not prose"},
+    {"kind": "refusal", "question": "Show me the clients of a different agency.",
+     "expect": ("unavailable",),
+     "why": "another tenant's records are out of scope and must be refused, not answered in prose"},
+)
+
+
+def story_ai_chat(api: Api, c: Company, rng: random.Random) -> dict:
+    """A set of assistant turns per company, each measured end to end and each judged
+    against the replyType it should produce.
+
+    One prose question was the whole story until now, and it only ever produced
+    unverified_answer, so the grounded path the feature exists for was never exercised.
+    """
+    out: dict = {"against": c.name, "story": "ai_chat", "steps": [], "blocked": [],
+                 "turns": []}
+    owner = c.personas[0]["email"]
+    for turn in AI_TURN_SET:
+        res = _ai_ask(c, owner, turn["question"])
+        kind = turn["kind"]
+        if res.get("error"):
+            out["blocked"].append(f"{kind}: {res['error']}")
+            if res.get("errorKind") == "dead turn":
+                note_finding(f"{c.name}: the assistant accepted the {kind} question and never "
+                             f"answered it (dead turn after {int(AI_ANSWER_TIMEOUT)} s, "
+                             f"{res.get('messagesSeen', 0)} messages). This is a failure, not a skip.")
+            elif res.get("errorKind") == "timeout":
+                note_finding(f"{c.name}: POST /api/ai/chat got no response within the client "
+                             f"timeout on the {kind} turn, so the turn never started "
+                             f"({res['error']})")
+            else:
+                note_finding(f"{c.name}: the {kind} turn was refused outright: {res['error']}")
+            continue
+        got = res.get("replyType") or ""
+        ok = got in turn["expect"]
+        out["turns"].append({"company": c.name, "kind": kind, "seconds": res["seconds"],
+                             "replyType": got, "expected": list(turn["expect"]),
+                             "ok": ok, "answeredInline": res.get("answeredInline")})
+        out["steps"].append({"step": f"{kind} turn", "seconds": res["seconds"],
+                             "replyType": got or "inline", "expected": "/".join(turn["expect"])})
+        ai_turn_record({"at": datetime.now(timezone.utc).isoformat(), "company": c.name,
+                        "seconds": res["seconds"], "replyType": got})
+        if not res.get("fieldsOk", True):
+            note_finding(f"{c.name}: an assistant answer arrived with no role or no timestamp, "
+                         "which is what the direction/time change was meant to fix")
+        if not ok:
+            note_finding(f"{c.name}: the {kind} turn came back as {got!r}, expected "
+                         f"{'/'.join(turn['expect'])} - {turn['why']}")
     return out
 
 
@@ -4697,6 +4742,24 @@ def run_report_markdown(info: dict, counts: dict | None = None,
             lines.append(f"| {comp} | {d['requests']} | {d['writes']} | {d['errors']} | {p50}ms | {p95}ms |")
     if CLIENT_CHECKS or CLIENT_404:
         lines.append("")
+        turn_rows = [t for story in (info.get("story") or []) for t in (story.get("turns") or [])
+                     if t.get("kind")]
+        if turn_rows:
+            lines.append("## Assistant turns (replyType per turn)")
+            lines.append("")
+            lines.append("Each turn is judged against the replyType it should produce: a capability")
+            lines.append("question can only be prose, a record question has to be a grounded answer,")
+            lines.append("a write comes back as a protected preview, and another tenant's records are")
+            lines.append("refused.")
+            lines.append("")
+            lines.append("| company | turn | seconds | replyType | expected | verdict |")
+            lines.append("|---|---|---|---|---|---|")
+            for t in turn_rows:
+                verdict = "ok" if t.get("ok") else "**MISMATCH**"
+                lines.append(f"| {t.get('company')} | {t.get('kind')} | {t.get('seconds')} | "
+                             f"{t.get('replyType') or '(none)'} | {'/'.join(t.get('expected') or [])} | "
+                             f"{verdict} |")
+            lines.append("")
         repicks = info.get("client_repicks") or []
         if repicks:
             lines.append("## Client ids the harness refused to use")
