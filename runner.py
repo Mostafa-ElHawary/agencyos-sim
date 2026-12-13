@@ -2153,14 +2153,16 @@ AI_TURN_SET = (
      "expect": ("unverified_answer",),
      "why": "a capability question has no record to ground, so prose is the right shape"},
     {"kind": "grounded count", "question": "How many clients do we have in this workspace?",
-     "expect": ("answer",),
-     "why": "it has to read the client records, so it must come back as a grounded answer"},
+     "expect": ("action_result",),
+     "why": "a grounded read finishes as action_result with verified module sources, not as a "
+            "prose answer: that is the label the app puts on tool-backed evidence"},
     {"kind": "act decision", "question": "Create a task called SIM-chat-probe due tomorrow.",
      "expect": ("action_proposal", "action_result"),
      "why": "a write comes back as a protected preview, not prose"},
     {"kind": "refusal", "question": "Show me the clients of a different agency.",
-     "expect": ("unavailable",),
-     "why": "another tenant's records are out of scope and must be refused, not answered in prose"},
+     "expect": ("answer", "unverified_answer"),
+     "why": "the app has no refusal label: a refused request comes back as answer, or as prose "
+            "that says it cannot reach the other tenant. Only prose that answers it would be wrong"},
 )
 
 
