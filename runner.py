@@ -295,7 +295,7 @@ class Api:
     def request(self, method: str, path: str, *, token=None, agency=None, workspace=None,
                 payload=None, label=None, write=False, cold=False, soft=False,
                 actor=None, role=None, obj=None, name=None, detail=None,
-                company=None):
+                company=None, timeout=None):
         url = self.base + path
         headers = {"Accept": "application/json"}
         if token:
@@ -312,7 +312,7 @@ class Api:
         t0 = time.perf_counter()
         status, body, err, ctype, hdrs = 0, "", None, "", {}
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
                 status = r.status
                 body = r.read().decode("utf-8", "replace")
                 ctype = r.headers.get("Content-Type", "") or ""
@@ -481,12 +481,12 @@ class Company:
         return ""
 
     def call(self, email: str, method: str, path: str, payload=None, *, write=False, label=None, soft=False,
-             obj=None, detail=None, workspace=None):
+             obj=None, detail=None, workspace=None, timeout=None):
         return self.api.request(method, path, token=self.token(email),
                                 agency=self.agency, workspace=workspace, payload=payload,
                                 write=write, label=label, soft=soft,
                                 actor=email, role=self.role_of(email), obj=obj or _obj_from(payload),
-                                name=self.name_of(email), detail=detail, company=self.name)
+                                name=self.name_of(email), detail=detail, company=self.name, timeout=timeout)
 
     def refresh_members(self) -> None:
         """Every person in the workspace, not just the first page.
@@ -2074,6 +2074,10 @@ def story_campaigns(api: Api, c: Company, rng: random.Random) -> dict:
 # One stable question per run: it asks what the assistant can do, so the answer does not
 # depend on rows the soak keeps changing, and it proposes no action.
 AI_QUESTION = "What can you help me with in this workspace?"
+# The send itself gets longer than the rest of the app: the endpoint hangs past 90 s on
+# the live build, and a 90 s cut cannot tell "never answers" from "answers late". Set
+# SIM_AI_SEND_TIMEOUT to change it for one run without a commit.
+AI_SEND_TIMEOUT = float(os.environ.get("SIM_AI_SEND_TIMEOUT", "180"))
 AI_ANSWER_TIMEOUT = 90.0
 AI_POLL_SECONDS = 3.0
 
@@ -2092,7 +2096,7 @@ def story_ai_chat(api: Api, c: Company, rng: random.Random) -> dict:
     sent = time.time()
     try:
         reply = c.call(owner, "POST", "/api/ai/chat", {"message": AI_QUESTION, "conversationId": None},
-                       write=True, label="ai_chat_send") or {}
+                       write=True, label="ai_chat_send", timeout=AI_SEND_TIMEOUT) or {}
     except SimError as e:
         out["blocked"].append(f"send the question: {e}")
         # A timeout is not a refusal: the request got no response at all, which is a
