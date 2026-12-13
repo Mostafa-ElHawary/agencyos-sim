@@ -2375,6 +2375,7 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
     if not getattr(args, "no_stories", False):
         info["story"] = run_story_set(api, companies, moment.hour, args)
     info["findings"] = list(FINDINGS)
+    info["client_repicks"] = list(_CLIENT_REPICKS)
     return info
 
 
@@ -2429,6 +2430,57 @@ def _reviewer_email(c: Company, actor: str) -> str | None:
     return first if first and first != actor else None
 
 
+# Every client id the harness refused to use because it did not resolve in that
+# agency, with what it used instead. A silent re-pick would hide exactly the class of
+# problem this guards against, so the run summary reports each one.
+_CLIENT_REPICKS: list = []
+
+
+def _client_resolves(c: Company, viewer: str, cid: str) -> bool:
+    """True when this client id still belongs to this agency.
+
+    A project can outlive the client it names, and a cached client list can outlive
+    one too, so an id that came from either is checked before it is used: the app
+    answers 400 "ClientAccountId does not exist in this agency" on the write, which
+    used to read as a product error.
+    """
+    if not cid:
+        return False
+    try:
+        # not soft: a 404 has to raise, or every stale id would look alive
+        c.call(viewer, "GET", f"/api/crm/clients/{cid}", label="client_exists")
+        return True
+    except SimError:
+        return False
+
+
+def _pick_client(c: Company, viewer: str, rng: random.Random, stale: str | None = None) -> str | None:
+    """A client id that resolves in this agency, re-picking from a fresh list."""
+    if c.clients:
+        ids = [row.get("id") for row in c.clients if row.get("id")]
+        rng.shuffle(ids)
+        for cid in ids:
+            if cid == stale:
+                continue
+            if _client_resolves(c, viewer, cid):
+                if stale:
+                    _CLIENT_REPICKS.append({"stale": stale, "used": cid, "agency": c.name,
+                                            "why": "the cached client id did not resolve"})
+                return cid
+    c.refresh_clients()
+    ids = [row.get("id") for row in c.clients if row.get("id")]
+    rng.shuffle(ids)
+    for cid in ids:
+        if cid == stale:
+            continue
+        if _client_resolves(c, viewer, cid):
+            if stale:
+                _CLIENT_REPICKS.append({"stale": stale, "used": cid, "agency": c.name,
+                                        "why": "the cached client id did not resolve; re-picked after a refresh"})
+            return cid
+    return None
+
+
 def _seed_project(c: Company, rng: random.Random, viewer: str) -> tuple[str | None, str | None]:
     """Pick a project the working persona can actually reach.
 
@@ -2442,11 +2494,21 @@ def _seed_project(c: Company, rng: random.Random, viewer: str) -> tuple[str | No
     pool = plain or rows
     if pool:
         proj = rng.choice(pool)
-        return proj.get("id"), proj.get("clientAccountId") or proj.get("clientId")
+        client = proj.get("clientAccountId") or proj.get("clientId")
+        if client and not _client_resolves(c, viewer, client):
+            # the project outlived its client: use a client that still resolves
+            # rather than sending an id the app will refuse
+            fresh = _pick_client(c, viewer, rng, stale=client)
+            _CLIENT_REPICKS.append({"stale": client, "used": fresh, "agency": c.name,
+                                    "why": f"project {proj.get('id')} names a client that no longer exists"})
+            return proj.get("id"), fresh
+        return proj.get("id"), client
     # nothing visible: create one as this persona, else as the owner and hand it over
     if not c.clients:
         c.refresh_clients()
-    client = rng.choice(c.clients)["id"]
+    client = _pick_client(c, viewer, rng)
+    if not client:
+        return None, None
     body = {"name": f"{MARK}{c.name.split()[0]}-seed retainer", "clientAccountId": client,
             "type": "Retainer", "priority": "Medium", "budget": 25000, "currency": c.currency,
             "startDate": datetime.now(UTC).isoformat(),
@@ -4635,6 +4697,17 @@ def run_report_markdown(info: dict, counts: dict | None = None,
             lines.append(f"| {comp} | {d['requests']} | {d['writes']} | {d['errors']} | {p50}ms | {p95}ms |")
     if CLIENT_CHECKS or CLIENT_404:
         lines.append("")
+        repicks = info.get("client_repicks") or []
+        if repicks:
+            lines.append("## Client ids the harness refused to use")
+            lines.append("")
+            lines.append("Each line is a client id that did not resolve in that agency, so the")
+            lines.append("harness picked a different one instead of sending an id the app would")
+            lines.append("refuse. The run did not exercise that stale id.")
+            lines.append("")
+            for row in repicks:
+                lines.append(f"- {row['agency']}: {row['why']} - stale {row['stale']} -> used {row['used']}")
+            lines.append("")
         lines.append("## Client read-back (every create that names a client)")
         lines.append("")
         for row in CLIENT_CHECKS:
