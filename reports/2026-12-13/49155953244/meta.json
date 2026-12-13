@@ -1,0 +1,18 @@
+{
+  "run_id": "49155953244",
+  "run_number": "182",
+  "run_attempt": "1",
+  "workflow": "sim",
+  "job": "daily",
+  "event": "schedule",
+  "mode": "report",
+  "ref": "main",
+  "sha": "6944cd59d31e21f1d60eacc490ac5a6f97334f48",
+  "written_at": "2026-12-13T19:52:34.753086+00:00",
+  "files": [
+    "report.json",
+    "report.md"
+  ],
+  "alert_count": 0,
+  "alerts": []
+}
