@@ -2167,6 +2167,7 @@ def run_story_set(api: Api, companies: list[Company], slot: int, args) -> list:
     # --only-story pins the story instead of the hour's rotation, so one story can be
     # re-run on demand without waiting for its slot. Unknown names fall back to the
     # rotation rather than silently running nothing.
+    cap_skipped = [0]
     only = (getattr(args, "only_story", "") or "").strip()
     if only and only in STORY_ROTATION:
         name = only
@@ -2174,6 +2175,7 @@ def run_story_set(api: Api, companies: list[Company], slot: int, args) -> list:
     for c in companies:
         if not REC.budget_left():
             out.append({"against": c.name, "story": name, "skipped": "request cap reached"})
+            cap_skipped[0] += 1
             continue
         if not c.ready:
             # A story acts as this company's own people, so it needs the agency id
@@ -2200,6 +2202,10 @@ def run_story_set(api: Api, companies: list[Company], slot: int, args) -> list:
         except Exception as e:  # noqa: BLE001
             out.append({"against": c.name, "story": name,
                         "blocked": [f"harness error: {type(e).__name__}: {e}"], "steps": []})
+    if cap_skipped[0]:
+        note_finding(f"{name} story skipped for {cap_skipped[0]} of {len(companies)} companies: "
+                     f"the soak used the whole request budget first, so this run says nothing "
+                     f"about the story (not a pass)")
     return out
 
 
@@ -2244,11 +2250,19 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
     module_budget = per_company_modules * (len(companies) if cover_all else 3)
     budget_floor = (max(LIVE_BUDGET_FLOOR, PER_COMPANY_REQUESTS * len(companies))
                     if cover_all else LIVE_BUDGET_FLOOR) + module_budget
-    REC.max_requests = max(budget_floor, from_curve)
+    # A story set runs after the soak and spends the same budget, so a soak that uses
+    # every request leaves the stories skipped for cap, which reads like a pass. An
+    # on-demand only_story run exists to produce a story result, so give it a reserve
+    # the soak cannot reach.
+    story_reserve = 0
+    if (getattr(args, "only_story", "") or "").strip():
+        story_reserve = max(60, PER_COMPANY_REQUESTS * len(companies))
+    REC.max_requests = max(budget_floor + story_reserve, from_curve)
     info.update({"row_counts": counts_now, "ramp": plan, "ramp_ceiling": ceiling,
                  "row_counts_note": info_counts_note, "row_counts_source": count_source,
                  "row_counts_partial": partial, "budget_floor": budget_floor,
-                 "budget_from_curve": from_curve, "cover": "all" if cover_all else "rotate",
+                 "budget_from_curve": from_curve, "story_reserve": story_reserve,
+                 "cover": "all" if cover_all else "rotate",
                  "module_mode": module_mode, "module_budget": module_budget})
     workers = max(LIVE_WORKER_FLOOR_ALL if cover_all else LIVE_WORKER_FLOOR,
                   min(args.workers, int(round(args.workers * max(weight, 0.2)))))
