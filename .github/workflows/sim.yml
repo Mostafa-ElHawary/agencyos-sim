@@ -58,6 +58,9 @@ on:
       modules:
         description: "off | rotate (one new module per company per run) | all (portal, billing, notifications, hr for every company the run drives)"
         default: "rotate"
+      only_story:
+        description: "run just this story (permission, hr, client, signup, campaigns, ai_chat). Empty = the hour's rotation."
+        default: ""
 
 concurrency:
   group: sim-burst
@@ -125,6 +128,7 @@ jobs:
           PROFILE: ${{ inputs.profile || 'workday' }}
           COVER_IN: ${{ inputs.cover || 'rotate' }}
           MODULES_IN: ${{ inputs.modules || 'rotate' }}
+          ONLY_STORY: ${{ inputs.only_story || '' }}
         run: |
           set -euo pipefail
           SOAK="${SOAK_MINUTES:-60}"
@@ -143,6 +147,7 @@ jobs:
           fi
           EXTRA=""
           if [ "${PROFILE:-workday}" = "peak" ]; then EXTRA="--force"; fi
+          if [ -n "${ONLY_STORY:-}" ]; then EXTRA="$EXTRA --only-story ${ONLY_STORY}"; fi
           echo "soak=${SOAK}m duration=${DURATION}s budget=${BUDGET} workers=${WORKERS_IN:-2} profile=${PROFILE:-workday}"
           python runner.py --mode live --all-scenarios \
             --workers "${WORKERS_IN:-2}" \

@@ -2164,6 +2164,12 @@ def run_story_set(api: Api, companies: list[Company], slot: int, args) -> list:
     """One story per live run, rotated by the hour, so a widened harness stays
     inside the request cap instead of slowing the soak into uselessness."""
     name = STORY_ROTATION[slot % len(STORY_ROTATION)]
+    # --only-story pins the story instead of the hour's rotation, so one story can be
+    # re-run on demand without waiting for its slot. Unknown names fall back to the
+    # rotation rather than silently running nothing.
+    only = (getattr(args, "only_story", "") or "").strip()
+    if only and only in STORY_ROTATION:
+        name = only
     out = []
     for c in companies:
         if not REC.budget_left():
