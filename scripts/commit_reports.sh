@@ -3,7 +3,10 @@
 set -euo pipefail
 
 run_id="${1:-unknown}"
-branch="${GITHUB_REF_NAME:-main}"
+# Reports go to their own branch, never to the branch the user merges. main is his
+# to merge; a bot commit landing there is the thing he does not want, and it is also
+# what made sim/harness and main diverge by report commits every day.
+branch="sim/reports"
 
 git config user.name "sim-bot"
 git config user.email "sim-bot@users.noreply.github.com"
@@ -19,8 +22,13 @@ fi
 git commit -m "sim reports: run ${run_id} [skip ci]"
 
 for attempt in 1 2 3; do
-  if git pull --rebase --autostash --quiet origin "${branch}" && git push --quiet; then
-    echo "reports committed and pushed (attempt ${attempt})"
+  # sim/reports is created on the first run, so a missing remote branch is normal
+  # and is not an error: rebase onto it only when it exists.
+  if git fetch --quiet origin "${branch}"; then
+    git rebase --autostash --quiet FETCH_HEAD || git rebase --abort || true
+  fi
+  if git push --quiet origin "HEAD:${branch}"; then
+    echo "reports committed and pushed to ${branch} (attempt ${attempt})"
     exit 0
   fi
   echo "push attempt ${attempt} failed, retrying in 5s"

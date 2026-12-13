@@ -243,6 +243,8 @@ jobs:
           DIR="reports/$(date -u +%F)/${{ github.run_id }}"
           python scripts/publish_report.py --out-dir "$DIR" --state-dir state --mode report \
             --file "$DIR/report.json" --file "$DIR/report.md"
+      # The record goes to the sim/reports branch, not to the branch the user
+      # merges. main stays his.
       - name: Commit report files
         if: always()
         run: bash scripts/commit_reports.sh "${{ github.run_id }}"
