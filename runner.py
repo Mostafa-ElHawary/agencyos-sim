@@ -1046,6 +1046,13 @@ MIX_STEPS = (("pm", "create_project"), ("pm", "create_task"), ("am", "create_con
              ("am", "create_invoice"), ("designer", "log_time"), ("sales", "create_lead"),
              ("am", "read"))
 MIX_MODE = True
+
+# [LOAD-ONLY-SOAK] The cross-tenant isolation probe rides inside the signup story, so
+# every soak run also asked one agency for another agency's data. That is the app's own
+# security test, not load, and it now has its own workflow (.github/workflows/isolation.yml).
+# A load-only run passes --skip-isolation-probes and this flag suppresses the probe block;
+# the run JSON records the skip so an absent probe is never read as a pass.
+SKIP_ISOLATION_PROBES = False
 MODULE_PREFIXES = (("/api/projects", "projects"), ("/api/tasks", "taskmanagement"),
                    ("/api/content", "content"), ("/api/finance", "finance"),
                    ("/api/timetracking", "timetracking"), ("/api/crm/client-portal", "portal"),
@@ -2989,22 +2996,27 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
                         out["blocked"].append(f"login as the invited member: {e}")
         except SimError as e:
             out["blocked"].append(f"invite: {e}")
-        # isolation: the new tenant must not reach the seeded agency's data.
-        # This used to pass soft=True, which clears any error below 500, so the 403
-        # came back as a normal answer and the next line recorded a leak that never
-        # happened. A refusal is the right answer here; only a 200 with rows is a leak.
-        for probe_agency, label in ((c.agency, f"{c.name} (seeded agency)"),):
-            try:
-                body = api.request("GET", "/api/crm/clients", token=tok, agency=probe_agency,
-                                   label="isolation_probe", actor=email, role="New owner",
-                                   obj=label)
-                rows = (body or {}).get("clients") if isinstance(body, dict) else None
-                out["steps"].append({"step": "isolation", "agency": label,
-                                     "result": f"REACHABLE (leak), {len(rows or [])} rows"})
-                note_finding(f"tenant isolation: a brand-new agency's owner read {label}'s "
-                             f"clients, {len(rows or [])} rows")
-            except SimError as e:
-                out["steps"].append({"step": "isolation", "agency": label, "result": f"refused: {e}"[:160]})
+        if SKIP_ISOLATION_PROBES:
+            # load-only run: recorded as skipped, never as a pass.
+            out["steps"].append({"step": "isolation", "skipped":
+                                  "load-only run: the cross-tenant probe runs in the isolation workflow"})
+        else:
+            # isolation: the new tenant must not reach the seeded agency's data.
+            # This used to pass soft=True, which clears any error below 500, so the 403
+            # came back as a normal answer and the next line recorded a leak that never
+            # happened. A refusal is the right answer here; only a 200 with rows is a leak.
+            for probe_agency, label in ((c.agency, f"{c.name} (seeded agency)"),):
+                try:
+                    body = api.request("GET", "/api/crm/clients", token=tok, agency=probe_agency,
+                                       label="isolation_probe", actor=email, role="New owner",
+                                       obj=label)
+                    rows = (body or {}).get("clients") if isinstance(body, dict) else None
+                    out["steps"].append({"step": "isolation", "agency": label,
+                                         "result": f"REACHABLE (leak), {len(rows or [])} rows"})
+                    note_finding(f"tenant isolation: a brand-new agency's owner read {label}'s "
+                                 f"clients, {len(rows or [])} rows")
+                except SimError as e:
+                    out["steps"].append({"step": "isolation", "agency": label, "result": f"refused: {e}"[:160]})
     return out
 
 
@@ -5159,6 +5171,9 @@ def main(argv: list[str]) -> int:
                     help="live mode: one random story instead of every module")
     ap.add_argument("--no-stories", action="store_true",
                     help="live mode: skip the rotated story for this run")
+    ap.add_argument("--skip-isolation-probes", action="store_true",
+                    help="live mode: do not run the cross-tenant isolation probe inside the signup story "
+                         "(load-only soak; the probes are dispatched by .github/workflows/isolation.yml)")
     ap.add_argument("--modules", choices=["off", "rotate", "all"],
                     default=os.environ.get("SIM_MODULES", "rotate"),
                     help="live mode: off, rotate (one module per company per run) or "
@@ -5167,8 +5182,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--out", default="", help="write the run JSON here")
     args = ap.parse_args(argv)
 
-    global MIX_MODE
+    global MIX_MODE, SKIP_ISOLATION_PROBES
     MIX_MODE = not args.no_mix
+    SKIP_ISOLATION_PROBES = bool(getattr(args, "skip_isolation_probes", False))
     args.workers = max(1, min(50, args.workers))
     state_dir = Path(args.state_dir)
 
