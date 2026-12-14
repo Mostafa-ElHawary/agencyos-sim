@@ -4,29 +4,41 @@ set -euo pipefail
 
 run_id="${1:-unknown}"
 # Reports go to their own branch, never to the branch the user merges. main is his
-# to merge; a bot commit landing there is the thing he does not want, and it is also
-# what made sim/harness and main diverge by report commits every day.
+# to merge; a bot commit landing there is the thing he does not want.
 branch="sim/reports"
 
 git config user.name "sim-bot"
 git config user.email "sim-bot@users.noreply.github.com"
-# .gitignore ignores run/report JSON by name at the repo root; reports/ must
-# keep them, so force-add the report tree only.
-git add -f reports
 
+# [SIM-REPORTS-PUSH] The reports commit is built ON the reports branch, not by replaying the
+# code history onto it. The old script committed on the checked-out code branch and rebased onto
+# sim/reports, which replayed every new code commit onto a branch that never had those files: the
+# first code change to touch runner.py or a workflow after the branch was created conflicted
+# (add/add), the rebase aborted, and the daily job went red without losing any report. This way
+# the reports branch only ever gains reports.
+tmp="$(mktemp -d)"
+cp -a reports "$tmp/reports"
+
+if git fetch --quiet origin "$branch"; then
+  git checkout --quiet -B "$branch" FETCH_HEAD
+else
+  # sim/reports is created on the first run, so a missing remote branch is normal.
+  git checkout --quiet --orphan "$branch"
+  git rm -rq --cached . >/dev/null 2>&1 || true
+fi
+
+rm -rf reports
+cp -a "$tmp/reports" reports
+rm -rf "$tmp"
+
+git add -f reports
 if git diff --cached --quiet; then
   echo "no report changes to commit"
   exit 0
 fi
 
-git commit -m "sim reports: run ${run_id} [skip ci]"
-
+git commit -q -m "sim reports: run ${run_id} [skip ci]"
 for attempt in 1 2 3; do
-  # sim/reports is created on the first run, so a missing remote branch is normal
-  # and is not an error: rebase onto it only when it exists.
-  if git fetch --quiet origin "${branch}"; then
-    git rebase --autostash --quiet FETCH_HEAD || git rebase --abort || true
-  fi
   if git push --quiet origin "HEAD:${branch}"; then
     echo "reports committed and pushed to ${branch} (attempt ${attempt})"
     exit 0
