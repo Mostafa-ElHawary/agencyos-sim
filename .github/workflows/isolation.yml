@@ -72,9 +72,15 @@ jobs:
           # --only-story signup pins the story instead of the hour's rotation; the
           # probe block inside it runs because this workflow does not pass
           # --skip-isolation-probes.
+          #
+          # The mix is deliberately short. The story runs AFTER the mix and spends the
+          # same budget, and the reserve runner.py adds for --only-story is a floor on
+          # the total, not a cap on the mix: a 600-second mix spent all 280 requests on
+          # 2026-12-14 and the signup story was skipped for every company (run
+          # 49244937846). Sixty seconds of one worker leaves the reserve intact.
           python runner.py --mode live --all-scenarios \
             --only-story signup \
-            --workers 1 --duration 600 --max-requests "${BUDGET_IN}" \
+            --workers 1 --duration 60 --max-requests "${BUDGET_IN}" \
             --cover "${COVER_IN}" \
             --modules off \
             --state-dir state --out isolation.json
