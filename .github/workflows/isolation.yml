@@ -1,0 +1,115 @@
+name: isolation
+
+# Cross-tenant isolation probes, on their own dispatch and their own schedule.
+#
+# The probes live in runner.py's signup story: a brand-new agency's owner asks for
+# another agency's clients and must be refused. They used to ride inside the hourly
+# soak, which meant every soak run also made cross-tenant requests. The soak is now
+# load-only by default (see the load_only input in sim.yml) and this workflow is the
+# only place the probes run, so a soak can never be mistaken for a security test and
+# a probe can never be switched off by accident.
+#
+# What this is: the app's own cross-tenant security test, against the test server,
+# on SIM data and the test accounts created for it. A refusal (403) is the pass
+# condition; a 200 with rows is a leak and fails the run. Nothing here writes
+# outside SIM data.
+#
+# Cadence: daily at 06:40 UTC (08:40 Cairo), after the 05:10 rollup and between the
+# hourly soaks. Dispatch by hand whenever a workspace change lands.
+
+on:
+  schedule:
+    - cron: "40 6 * * *"
+  workflow_dispatch:
+    inputs:
+      cover:
+        description: "rotate (a slice of companies per run) | all (every company in every run)"
+        default: "rotate"
+      max_requests:
+        description: "request budget for the probe run"
+        default: "120"
+
+concurrency:
+  group: sim-isolation
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  SIM_BASE_URL: ${{ secrets.SIM_BASE_URL || 'https://agencyos-test.runasp.net' }}
+  SIM_PASSWORD: ${{ secrets.SIM_PASSWORD }}
+  SIM_SKIP_COMPANIES: ""
+
+jobs:
+  probes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      # The signup story signs a new agency up on every run, so it is bounded by
+      # the app's five-owner-signups-per-hour rule inside runner.py, not here.
+      - name: Restore simulation state
+        uses: actions/cache@v4
+        with:
+          path: state
+          key: sim-isolation-${{ github.run_id }}-${{ github.job }}
+          restore-keys: |
+            sim-isolation-
+            sim-state-
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cross-tenant isolation probes
+        env:
+          COVER_IN: ${{ inputs.cover || 'rotate' }}
+          BUDGET_IN: ${{ inputs.max_requests || '120' }}
+        run: |
+          set -euo pipefail
+          # --only-story signup pins the story instead of the hour's rotation; the
+          # probe block inside it runs because this workflow does not pass
+          # --skip-isolation-probes.
+          python runner.py --mode live --all-scenarios \
+            --only-story signup \
+            --workers 1 --duration 600 --max-requests "${BUDGET_IN}" \
+            --cover "${COVER_IN}" \
+            --modules off \
+            --state-dir state --out isolation.json
+
+      - name: Judge the probes
+        run: |
+          python - <<'PY'
+          import json, sys
+          d = json.load(open("isolation.json"))
+          probes, leaks, skips = 0, [], 0
+          for story in (d.get("story") or []):
+              for step in (story.get("steps") or []):
+                  if step.get("step") != "isolation":
+                      continue
+                  if step.get("skipped"):
+                      skips += 1
+                      continue
+                  probes += 1
+                  if "REACHABLE" in str(step.get("result", "")):
+                      leaks.append({"against": story.get("against"), **step})
+          print(f"isolation probes run: {probes} | refusals expected | leaks: {len(leaks)} | skipped: {skips}")
+          for s in leaks:
+              print("LEAK:", s)
+          if leaks:
+              sys.exit(1)
+          if probes == 0:
+              print("no probe ran, so this run proves nothing - not a pass")
+              sys.exit(2)
+          print("every probe was refused: tenant isolation held")
+          PY
+
+      - name: Upload the probe record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolation-${{ github.run_id }}
+          path: isolation.json
+          if-no-files-found: warn

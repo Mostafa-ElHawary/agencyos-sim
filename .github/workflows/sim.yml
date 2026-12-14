@@ -61,6 +61,12 @@ on:
       only_story:
         description: "run just this story (permission, hr, client, signup, campaigns, ai_chat). Empty = the hour's rotation."
         default: ""
+      load_only:
+        description: "true = in-tenant traffic only, no cross-tenant isolation probes (they have their own
+          workflow, .github/workflows/isolation.yml). Defaults to true: a dispatch that does not set it is the
+          safe one, and the hourly schedule, which has no input at all, is load-only too."
+        type: boolean
+        default: true
 
 concurrency:
   group: sim-burst
@@ -129,6 +135,7 @@ jobs:
           COVER_IN: ${{ inputs.cover || 'rotate' }}
           MODULES_IN: ${{ inputs.modules || 'rotate' }}
           ONLY_STORY: ${{ inputs.only_story || '' }}
+          LOAD_ONLY: ${{ inputs.load_only }}
         run: |
           set -euo pipefail
           SOAK="${SOAK_MINUTES:-60}"
@@ -148,6 +155,8 @@ jobs:
           EXTRA=""
           if [ "${PROFILE:-workday}" = "peak" ]; then EXTRA="--force"; fi
           if [ -n "${ONLY_STORY:-}" ]; then EXTRA="$EXTRA --only-story ${ONLY_STORY}"; fi
+          # Load-only unless the dispatch says otherwise, including when the input is absent.
+          if [ "${LOAD_ONLY:-true}" != "false" ]; then EXTRA="$EXTRA --skip-isolation-probes"; fi
           echo "soak=${SOAK}m duration=${DURATION}s budget=${BUDGET} workers=${WORKERS_IN:-2} profile=${PROFILE:-workday}"
           python runner.py --mode live --all-scenarios \
             --workers "${WORKERS_IN:-2}" \
@@ -164,10 +173,12 @@ jobs:
           set -euo pipefail
           # runner.py ramps the real budget from the row count: 120 requests at
           # the baseline, up to 600, halved when the app looks unavailable.
+          # The hourly soak is load-only by definition: the isolation probes are dispatched separately.
           python runner.py --mode live --all-scenarios \
             --workers 2 --duration 240 --max-requests 600 \
             --cover "${SIM_COVER:-rotate}" \
             --modules "${SIM_MODULES:-rotate}" \
+            --skip-isolation-probes \
             --state-dir state --out run.json
           cat run-report.md >> "$GITHUB_STEP_SUMMARY" || true
           cat run-report.md
