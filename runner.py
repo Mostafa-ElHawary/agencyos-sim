@@ -4920,6 +4920,17 @@ def notion_append(title: str, md: str) -> dict:
         return {"error": type(e).__name__}
 
 
+# [SIM-NO-OUTBOUND] Nothing leaves the harness by mail or Slack unless someone asks for it in that
+# run. The user approved the Notion page the reports are written to; he never approved email from
+# this harness, and the cron path used to send the daily rollup and the live-mode alert without
+# asking. Both transports are now opt-in per run through SIM_ALLOW_NOTIFY, and the Actions step
+# summary (which stays in the run, not in his inbox) is unaffected.
+def notify_enabled(args=None) -> bool:
+    if os.environ.get("SIM_ALLOW_NOTIFY", "").strip().lower() not in ("1", "true", "yes"):
+        return False
+    return not getattr(args, "no_notify", False)
+
+
 def deliver(subject: str, body_md: str) -> dict:
     """Deliver the report without adding a paid service: Brevo email (his own
     free account), optional Slack webhook, and the Actions run summary."""
@@ -4932,7 +4943,7 @@ def deliver(subject: str, body_md: str) -> dict:
     key = os.environ.get("BREVO_API_KEY")
     to = os.environ.get("REPORTS_EMAIL")
     sender = os.environ.get("REPORTS_SENDER", to or "")
-    if key and to and sender:
+    if notify_enabled() and key and to and sender:
         payload = {"sender": {"email": sender, "name": "AgencyOS SIM"},
                    "to": [{"email": to}],
                    "subject": subject,
@@ -4949,7 +4960,7 @@ def deliver(subject: str, body_md: str) -> dict:
         except Exception as e:  # noqa: BLE001
             result["email"] = type(e).__name__
     hook = os.environ.get("SLACK_WEBHOOK_URL")
-    if hook:
+    if notify_enabled() and hook:
         req = urllib.request.Request(hook, data=json.dumps({"text": f"*{subject}*\n{body_md[:3000]}"}).encode(),
                                      headers={"Content-Type": "application/json"}, method="POST")
         try:
@@ -5143,7 +5154,7 @@ def main(argv: list[str]) -> int:
         except OSError:
             pass
         info["notion"] = notion_append(f"SIM run {run_id_of(info)}", info["run_report"])
-        if info["alert"] and not args.no_notify:
+        if info["alert"] and notify_enabled(args):
             lines = [f"*AgencyOS SIM run {run_id_of(info)} - {info['alert']['reason']}*"]
             for e in info["events"]:
                 if e.get("error"):
@@ -5158,7 +5169,7 @@ def main(argv: list[str]) -> int:
             pass
         info["notion"] = notion_append(f"SIM permission matrix {run_id_of(info)}",
                                        info["matrix_report"])
-        if (info.get("matrix") or {}).get("new_mismatches") and not args.no_notify:
+        if (info.get("matrix") or {}).get("new_mismatches") and notify_enabled(args):
             lines = ["*AgencyOS permission matrix - new mismatches*"]
             for r in (info["matrix"]["new_mismatches"])[:10]:
                 lines.append(f"`{r['endpoint']}` {r['role']} expected {r['want']} got {r['got']}")
@@ -5169,7 +5180,7 @@ def main(argv: list[str]) -> int:
     # instant alert: a new error, or a p95 that doubled against the stored baseline
     if args.mode in ("live", "probe") and not info.get("fatal"):
         rep = build_report(state_dir, 24)
-        if rep["alerts"]:
+        if rep["alerts"] and notify_enabled(args):
             deliver("AgencyOS SIM alert", report_markdown(rep))
 
     if args.out:
