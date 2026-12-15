@@ -46,6 +46,11 @@ def main(argv: list[str] | None = None) -> int:
     for name in args.file:
         copy_in(Path(name), out, copied)
 
+    # [H15] The closing numbers travel with the report files. Written by the runner next to
+    # report.json, copied here so the artifact and the committed record carry them without
+    # the workflow having to name the file.
+    copy_in(Path("run-summary.json"), out, copied)
+
     alerts: list[str] = []
     try:
         rep = runner.build_report(Path(args.state_dir), 24)
