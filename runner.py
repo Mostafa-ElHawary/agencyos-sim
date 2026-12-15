@@ -4185,6 +4185,11 @@ HISTORY_MAX_LINES = 5000
 
 
 def append_history(state_dir: Path, entry: dict) -> None:
+    # [H16] A run that produced no closing numbers is a gap in the record, not a clean run. Mark it
+    # where the rollup reads it, so it can be counted apart from the runs that really passed.
+    if not entry.get("summary"):
+        entry = dict(entry)
+        entry["unverified"] = True
     state_dir.mkdir(parents=True, exist_ok=True)
     path = state_dir / "history.jsonl"
     with open(path, "a", encoding="utf-8") as f:
@@ -4281,9 +4286,15 @@ def build_report(state_dir: Path, hours: int = 24, counts: dict | None = None,
     prev_start = win_start - timedelta(hours=hours)
     cur, prev, cur_entries = [], [], []
     cold_starts = 0
+    unverified_entries = 0
     for entry in hist:
         ts = datetime.fromisoformat(entry["started_at"])
         if ts >= win_start:
+            if entry.get("unverified") or not entry.get("summary"):
+                # [H16] No closing numbers: recorded separately and kept out of the request and
+                # error totals, because a run nobody can read is not evidence of a clean window.
+                unverified_entries += 1
+                continue
             if entry.get("skipped_deploy"):
                 # A run that never reached the app is not coverage. It keeps its own report
                 # saying skipped-due-to-deploy, and stays out of the rollup numbers so a
@@ -4385,6 +4396,7 @@ def build_report(state_dir: Path, hours: int = 24, counts: dict | None = None,
                      for m in (e.get("modules") or [])
                      for ex in (m.get("expectations") or [])
                      if ex.get("verdict") == "gated"),
+        "unverified_runs": unverified_entries,
         "degraded_runs": sum(1 for e in cur_entries
                              if e.get("degraded") or e.get("unlicensed")),
         "unlicensed": sorted({m for e in cur_entries for m in (e.get("unlicensed") or {})}),
@@ -4498,6 +4510,11 @@ def report_markdown(rep: dict) -> str:
         lines.append(f"Gated: {rep['gated']} expectation(s) answered 402 MODULE_NOT_LICENSED "
                      "(the tenant's plan does not include the module). Counted separately from "
                      "failures and from skips.")
+    if rep.get("unverified_runs"):
+        lines.append(f"Unverified: {rep['unverified_runs']} run(s) in this window produced no closing "
+                     "numbers. They are counted here and nowhere else - not in the request totals and "
+                     "not in the error rate - because a run with no closing numbers is a gap, not a "
+                     "clean run.")
     if rep.get("unlicensed"):
         lines.append(f"Degraded window: {rep.get('degraded_runs', 0)} runs hit a module gate; "
                      f"not licensed for their tenant: {', '.join(rep['unlicensed'])}. "
@@ -4700,6 +4717,23 @@ LIVE_WORKER_FLOOR = 2
 # the number of companies instead of staying at 60 (measured 2026-12-07: 3
 # episodes plus bookkeeping took 60 requests, so ~18-22 each).
 PER_COMPANY_REQUESTS = 22
+
+# [H14] A run that ends early is not coverage. The plan is written down before the soak starts so
+# the end of the run can be compared against it instead of against nothing.
+def planned_seconds(args) -> float:
+    """What this run was asked to do, in seconds."""
+    if getattr(args, "duration", 0):
+        return float(args.duration)
+    return float(getattr(args, "soak_minutes", 60)) * 60.0
+
+
+def planned_requests(args, company_count: int) -> int:
+    """Floor the run is expected to reach: the budget, or the per-company cost of the
+    coverage it asked for, whichever is smaller."""
+    budget = int(getattr(args, "max_requests", 0) or 0)
+    by_cover = PER_COMPANY_REQUESTS * max(1, company_count)
+    return min(budget, by_cover) if budget else by_cover
+
 LIVE_WORKER_FLOOR_ALL = 4
 RAMP_MAX_REQUESTS = 600
 RAMP_AVAIL_LIMIT = 0.05
@@ -4858,6 +4892,10 @@ def run_report_markdown(info: dict, counts: dict | None = None,
              f"request budget {info.get('budget', '-')} at load weight {info.get('weight', '-')}",
              f"- latency across the run: p50 {p50}ms, p95 {p95}ms"
              + (f" (previous run p50 {pp50}ms, p95 {pp95}ms)" if prev_events else " (first run)")]
+    if not info.get("summary"):
+        # [H16] The run's own page says it too, so a reader of this report cannot mistake it for a pass.
+        lines.append("- closing numbers missing: this run produced no summary, so it is unverified "
+                     "rather than clean")
     ai_secs = ai_turn_seconds(24)
     if ai_secs:
         lines.append(f"- assistant turn, question sent to answer landed: p50 {pct(ai_secs, 0.5):.1f}s, "
@@ -5451,6 +5489,22 @@ def main(argv: list[str]) -> int:
         if fatal_now and "503" in fatal_now and any(m in fatal_now.lower() for m in DEPLOY_MARKERS):
             info["deploy_stopped"] = fatal_now
             info["fatal"] = ""
+    # [H14] Run 222 aborted 36 seconds into a planned soak and still exited 0 with degraded false.
+    # The run is compared against its own plan here, and a short one is degraded with the reason.
+    plan_s = planned_seconds(args)
+    plan_r = planned_requests(args, len(companies))
+    got_s = float(info["summary"].get("wall_seconds") or 0)
+    got_r = int(info["summary"].get("requests") or 0)
+    short_s = plan_s > 0 and got_s < plan_s * 0.9
+    short_r = plan_r > 0 and got_r < plan_r * 0.6
+    if (short_s or short_r) and not info.get("degraded"):
+        why = (f"the soak ended after {got_s:.0f}s of a planned {plan_s:.0f}s and made "
+               f"{got_r} requests against a floor of {plan_r}")
+        if info.get("skipped_deploy") or info.get("deploy_stopped"):
+            why += " (the app answered its deploy page)"
+        info["early_stop"] = why
+        info["degraded"] = True
+        info["summary"]["degraded"] = True
     # narrative first: one plain sentence per call, failures inline where they happened
     info["narrative"] = narrative_lines(summ["events"])
     info["findings"] = list(FINDINGS)
@@ -5518,13 +5572,34 @@ def main(argv: list[str]) -> int:
 
     if args.out:
         Path(args.out).write_text(json.dumps(info, indent=2), encoding="utf-8")
-    print(json.dumps(info["summary"]))
+    # [H15] The closing numbers used to exist only as one line of the step log, which stops
+    # rendering when the run ends. Write them where they survive: the step summary, and a file
+    # next to the run report.
+    line = json.dumps(info["summary"])
+    print(line)
+    step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if step_summary:
+        try:
+            with open(step_summary, "a", encoding="utf-8") as fh:
+                fh.write("```json\n" + line + "\n```\n")
+                if info.get("early_stop"):
+                    fh.write("\n**Ended early:** " + info["early_stop"] + "\n")
+        except OSError:
+            pass
+    try:
+        Path("run-summary.json").write_text(json.dumps(info["summary"], indent=2), encoding="utf-8")
+    except OSError:
+        pass
     if args.mode == "matrix":
         print(info.get("matrix_report", ""))
         new = (info.get("matrix") or {}).get("new_mismatches") or []
         return 1 if (info.get("fatal") or new) else 0
     if info.get("fatal"):
         return 1
+    if info.get("early_stop"):
+        # [H14] 3: stopped on the app's deploy page; 4: stopped for another reason. Both are red
+        # in Actions, so a 36 second run can never read as a soak.
+        return 3 if (info.get("skipped_deploy") or info.get("deploy_stopped")) else 4
     return 0
 
 
