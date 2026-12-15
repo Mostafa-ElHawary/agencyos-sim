@@ -284,6 +284,15 @@ def note_permission_gap(text: str) -> None:
 # ---------------------------------------------------------------------------
 # HTTP client
 # ---------------------------------------------------------------------------
+# test hook: pretend one module answers 402 MODULE_NOT_LICENSED, so the degraded path can
+# be exercised on a tenant whose plan is fine. Off unless --inject-module-gate is set.
+GATE_PATHS = {"Crm": ("/api/crm",)}
+INJECT_GATE = {"module": "", "paths": ()}
+
+# --only-company narrows the scenario list to one agency, for a named probe run
+ONLY_COMPANY = {"name": ""}
+
+
 class Api:
     def __init__(self, base_url: str, timeout: int = 90) -> None:
         self.base = base_url.rstrip("/")
@@ -364,6 +373,22 @@ class Api:
         if label:
             with self.lock:
                 RESP_HEADERS[label] = {k: v for k, v in hdrs.items()}
+        if INJECT_GATE["module"] and any(path.startswith(p) for p in INJECT_GATE["paths"]):
+            status = 402
+            body = json.dumps({"error": "MODULE_NOT_LICENSED",
+                               "module": INJECT_GATE["module"],
+                               "plan": "injected by the harness test hook"})
+            parsed = json.loads(body)
+            err, code = "HTTP 402", "MODULE_NOT_LICENSED"
+        if status == 402 and code == "MODULE_NOT_LICENSED":
+            payload = parsed if isinstance(parsed, dict) else {}
+            module = str(payload.get("module") or "unknown")
+            plan = str(payload.get("plan") or "")
+            UNLICENSED.setdefault(module, plan)
+            raise ModuleNotLicensed(
+                f"{method} {path} -> {status} {code} {scrub(body, 160)}",
+                status=status, code=code, body=body, content_type=ctype,
+                module=module, plan=plan)
         if err:
             raise SimError(f"{method} {path} -> {status} {code} {scrub(body, 160)}",
                            status=status, code=code, body=body, content_type=ctype)
@@ -405,6 +430,23 @@ class SimError(RuntimeError):
 # ---------------------------------------------------------------------------
 # company context
 # ---------------------------------------------------------------------------
+class ModuleNotLicensed(SimError):
+    """402 MODULE_NOT_LICENSED: the tenant's plan does not include this module.
+
+    A plan or catalog state, not a product failure. The run records it, marks itself
+    degraded and keeps going, so a plan edit can never kill a soak at request 12.
+    """
+
+    def __init__(self, *args, module: str = "", plan: str = "", **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.module = module or "unknown"
+        self.plan = plan or ""
+
+
+# module name -> plan that refused it, for the run in flight
+UNLICENSED: dict[str, str] = {}
+
+
 class Company:
     def __init__(self, api: Api, scenario: dict, password: str) -> None:
         self.api = api
@@ -1962,6 +2004,13 @@ def skipped_companies() -> set[str]:
 
 
 def filter_scenarios(scenarios: list[dict]) -> list[dict]:
+    wanted = (os.environ.get("SIM_ONLY_COMPANY") or ONLY_COMPANY.get("name") or "").strip().lower()
+    if wanted:
+        kept = [sc for sc in scenarios if wanted in str(sc.get("company", "")).lower()]
+        if not kept:
+            print(f"no scenario matches --only-company {wanted!r}", file=sys.stderr)
+            return []
+        scenarios = kept
     skip = skipped_companies()
     if not skip:
         return scenarios
@@ -2237,8 +2286,14 @@ def run_story_set(api: Api, companies: list[Company], slot: int, args) -> list:
     only = (getattr(args, "only_story", "") or "").strip()
     if only and only in STORY_ROTATION:
         name = only
+    targets = companies
+    if name == "ai_chat" and len(companies) > 1:
+        # one agency per run is the whole signal: same prompt, same code path. Rotate
+        # which agency so all ten are covered over a day, and keep the cost at one
+        # full tool catalog and at most one 90s wait per run.
+        targets = [companies[slot % len(companies)]]
     out = []
-    for c in companies:
+    for c in targets:
         if not REC.budget_left():
             out.append({"against": c.name, "story": name, "skipped": "request cap reached"})
             cap_skipped[0] += 1
@@ -2362,6 +2417,10 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
                     break
                 try:
                     module_out.append(MODULE_EPISODES[name](c, run_start))
+                except ModuleNotLicensed as e:
+                    module_out.append({"module": name, "company": c.name, "expectations": [],
+                                       "skipped": [f"module not licensed for this tenant "
+                                                   f"({e.module}, plan {e.plan or 'unknown'})"]})
                 except Exception as e:  # noqa: BLE001
                     module_out.append({"module": name, "company": c.name, "expectations": [],
                                        "skipped": [f"harness error: {type(e).__name__}: {e}"]})
@@ -2377,6 +2436,10 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
             if not probe.ready:
                 probe.connect()
             module_out.append(episode_client_resolution(probe, run_start))
+        except ModuleNotLicensed as e:
+            module_out.append({"module": "client-resolution", "company": probe.name, "expectations": [],
+                               "skipped": [f"module not licensed for this tenant "
+                                           f"({e.module}, plan {e.plan or 'unknown'})"]})
         except Exception as e:  # noqa: BLE001
             module_out.append({"module": "client-resolution", "company": probe.name,
                                "expectations": [],
@@ -2397,7 +2460,12 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
         for c, rng in order[:allow]:
             if not REC.budget_left():
                 break
-            run_episode(c, rng, (args.min_interval, args.min_interval * 2))
+            try:
+                run_episode(c, rng, (args.min_interval, args.min_interval * 2))
+            except ModuleNotLicensed:
+                # this tenant's plan does not include the module: the episode stops,
+                # the rest of the soak carries on, the run is marked degraded
+                continue
             ran += 1
         info["mix_episodes"] = ran
         info["agencies_touched"] = [c.name for c, _ in order[:ran]]
@@ -4146,7 +4214,8 @@ def story_lines(entries: list) -> list[str]:
     out: list[str] = []
     for entry in entries:
         stamp = (entry.get("started_at") or "")[:16].replace("T", " ")
-        for key, title in (("signup", "a new company signs up and invites someone"),
+        for key, title in (("story", "the hour's story"),
+                           ("signup", "a new company signs up and invites someone"),
                            ("permissionStory", "a permission granted then removed"),
                            ("hrWindow", "HR visibility for a period, then removed"),
                            ("clientThread", "one client through a project")):
@@ -4164,6 +4233,11 @@ def story_lines(entries: list) -> list[str]:
                     out.append("    after revocation: " + str(a.get("check"))
                                + " -> " + ("STILL ALLOWED" if a.get("stillAllowed") else "refused"))
     return out
+
+
+# answered by the queue drainer on our side, which pauses and resumes: a long tail here is
+# the provider waiting, not the app regressing. Reported, never alerted on.
+PROVIDER_DEPENDENT = {"POST /api/ai/chat"}
 
 
 def build_report(state_dir: Path, hours: int = 24, counts: dict | None = None,
@@ -4216,6 +4290,8 @@ def build_report(state_dir: Path, hours: int = 24, counts: dict | None = None,
                   key=lambda kv: kv[1]["p95"], reverse=True)[:10]
     alerts = []
     for ep, ratio in deltas.items():
+        if ep in PROVIDER_DEPENDENT:
+            continue
         if ratio >= 2.0 and cur_stats[ep]["n"] >= 10:
             alerts.append(f"p95 doubled: {ep} {prev_stats[ep]['p95']}ms -> {cur_stats[ep]['p95']}ms (x{ratio})")
     for k, v in new_errors.items():
@@ -4251,7 +4327,7 @@ def build_report(state_dir: Path, hours: int = 24, counts: dict | None = None,
         "generated_at": now.isoformat(),
         "window_hours": hours,
         "bursts": sum(1 for e in hist if datetime.fromisoformat(e["started_at"]) >= win_start),
-        "requests": len(cur),
+        "requests": len([e for e in cur if e.get("endpoint") not in PROVIDER_DEPENDENT]),
         "writes": sum(1 for e in cur if e.get("write")),
         "error_rate": round(sum(1 for e in cur if e.get("error")) / len(cur), 3) if cur else 0.0,
         "cold_starts": cold_starts,
@@ -4272,10 +4348,14 @@ def build_report(state_dir: Path, hours: int = 24, counts: dict | None = None,
         "row_counts": counts or {},
         "growth": growth or {},
         "mix": [f"{persona}: {action}" for persona, action in MIX_STEPS],
+        "degraded_runs": sum(1 for e in cur_entries
+                             if e.get("degraded") or e.get("unlicensed")),
+        "unlicensed": sorted({m for e in cur_entries for m in (e.get("unlicensed") or {})}),
         "coverage": {
             "endpoints": len(cur_stats),
             "stories_run": sum(1 for e in cur_entries
-                               for k in ("signup", "permissionStory", "hrWindow", "clientThread")
+                               for k in ("story", "signup", "permissionStory",
+                                         "hrWindow", "clientThread")
                                for _ in (e.get(k) or [])),
         },
     }
@@ -4366,6 +4446,10 @@ def report_markdown(rep: dict) -> str:
         lines.append("## New errors")
         for k, v in rep["new_errors"].items():
             lines.append(f"- {k} x{v['count']}: {v['sample']}")
+    if PROVIDER_DEPENDENT:
+        lines.append("")
+        lines.append("Provider-dependent (queue drainer), reported but not alerted on: "
+                     + ", ".join(sorted(PROVIDER_DEPENDENT)))
     cov = rep.get("coverage") or {}
     lines.append("")
     lines.append("## What this window did not cover")
@@ -4373,6 +4457,10 @@ def report_markdown(rep: dict) -> str:
     lines.append(f"{cov.get('stories_run', 0)} stories ran against {cov.get('endpoints', 0)} endpoints; "
                  f"{rep.get('blocked_steps', 0)} steps ended blocked and are listed above as blocked, "
                  "not as passing. Modules with no story yet are not exercised by this window.")
+    if rep.get("unlicensed"):
+        lines.append(f"Degraded window: {rep.get('degraded_runs', 0)} runs hit a module gate; "
+                     f"not licensed for their tenant: {', '.join(rep['unlicensed'])}. "
+                     "Those runs are not full coverage.")
     return "\n".join(lines)
 
 
@@ -5147,10 +5235,40 @@ def mode_report(state_dir: Path, args) -> dict:
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
+def mode_repeat(api: Api, companies: list[Company], args) -> dict:
+    """Repeat one GET N times, so a suspicious p95 can be tested now instead of
+    waiting for a new window. Read-only by construction: only GET is issued."""
+    path = (args.repeat_endpoint or "").strip()
+    if not path.startswith("/"):
+        return {"fatal": "repeat-endpoint must be a path starting with /"}
+    n = max(1, min(200, int(args.repeat_count or 10)))
+    if not companies:
+        return {"fatal": "no company to sign in as"}
+    c = companies[0]
+    if not c.ready:
+        c.connect()
+    email = c.personas[0]["email"]
+    samples, statuses = [], {}
+    for _ in range(n):
+        try:
+            api.request("GET", path, token=c.token(email), agency=c.agency,
+                        label="repeat_probe", company=c.name, soft=True)
+        except SimError:
+            pass                      # recorded by REC; the sample still counts
+        last = REC.events[-1] if getattr(REC, "events", None) else None
+        if last is not None:
+            samples.append(last["ms"])
+            statuses[str(last["status"])] = statuses.get(str(last["status"]), 0) + 1
+    return {"repeat": {"endpoint": f"GET {path}", "n": len(samples),
+                       "statuses": statuses,
+                       "p50": pct(samples, 0.50), "p95": pct(samples, 0.95),
+                       "max": max(samples) if samples else 0}}
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description="AgencyOS company-workflow simulation harness")
     ap.add_argument("--mode", required=True,
-                    choices=["seed", "live", "probe", "reset", "report", "matrix"])
+                    choices=["seed", "live", "probe", "reset", "report", "matrix", "repeat"])
     ap.add_argument("--scenario", action="append", default=[], help="scenario file (repeatable)")
     ap.add_argument("--all-scenarios", action="store_true", help="run every file in scenarios/")
     ap.add_argument("--base-url", default=os.environ.get("SIM_BASE_URL", ""))
@@ -5168,6 +5286,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--force", action="store_true", help="run even in the overnight idle window")
     ap.add_argument("--only-signup", action="store_true",
                     help="seed mode: run only the signup story")
+    ap.add_argument("--only-company", default="",
+                    help="keep only the scenario whose company matches this name "
+                         "(case-insensitive substring)")
     ap.add_argument("--only-story", default="",
                     help="seed mode: run one named story for every company "
                          "(campaigns, ai_chat, client, hr, permission)")
@@ -5191,6 +5312,12 @@ def main(argv: list[str]) -> int:
                          "all (every module for every company the run drives)")
     ap.add_argument("--print-markdown", action="store_true")
     ap.add_argument("--out", default="", help="write the run JSON here")
+    ap.add_argument("--repeat-endpoint", default="",
+                    help="probe mode: one GET path to repeat, e.g. /api/tasks?page=1")
+    ap.add_argument("--repeat-count", type=int, default=10,
+                    help="probe mode: how many times to repeat it (max 200)")
+    ap.add_argument("--inject-module-gate", default="",
+                    help="test hook: make this module answer 402 MODULE_NOT_LICENSED")
     args = ap.parse_args(argv)
 
     global MIX_MODE, SKIP_ISOLATION_PROBES
@@ -5198,6 +5325,12 @@ def main(argv: list[str]) -> int:
     SKIP_ISOLATION_PROBES = bool(getattr(args, "skip_isolation_probes", False))
     args.workers = max(1, min(50, args.workers))
     state_dir = Path(args.state_dir)
+    ONLY_COMPANY["name"] = (getattr(args, "only_company", "") or "").strip()
+    gate = (getattr(args, "inject_module_gate", "") or os.environ.get("SIM_INJECT_GATE", "")).strip()
+    if gate:
+        INJECT_GATE["module"] = gate
+        INJECT_GATE["paths"] = GATE_PATHS.get(gate, ())
+        print(f"test hook: {gate} will answer 402 MODULE_NOT_LICENSED", file=sys.stderr)
 
     if args.mode == "report":
         rep = mode_report(state_dir, args)
@@ -5241,6 +5374,11 @@ def main(argv: list[str]) -> int:
             info.update(mode_reset(api, companies, args))
         elif args.mode == "matrix":
             info.update(mode_matrix(api, companies, args))
+        elif args.mode == "repeat":
+            info.update(mode_repeat(api, companies, args))
+    except ModuleNotLicensed as e:
+        info["unlicensed"] = dict(UNLICENSED)
+        print(f"module not licensed: {e}", file=sys.stderr)
     except SimError as e:
         info["fatal"] = str(e)
         print(f"sim error: {e}", file=sys.stderr)
@@ -5249,7 +5387,11 @@ def main(argv: list[str]) -> int:
         traceback.print_exc()
 
     summ = REC.summary()
+    if UNLICENSED:
+        info["unlicensed"] = dict(UNLICENSED)
+        info["degraded"] = True
     info["summary"] = {k: v for k, v in summ.items() if k != "events"}
+    info["summary"]["degraded"] = bool(UNLICENSED)
     info["events"] = summ["events"]
     window = deploy_window(info)
     if window:

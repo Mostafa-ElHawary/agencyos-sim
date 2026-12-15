@@ -32,7 +32,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "live | probe | seed | reset | report"
+        description: "live | probe | seed | reset | report | repeat"
         default: "live"
       soak_minutes:
         description: "live soak length in minutes (one dispatch = one soak)"
@@ -58,6 +58,18 @@ on:
       modules:
         description: "off | rotate (one new module per company per run) | all (portal, billing, notifications, hr for every company the run drives)"
         default: "rotate"
+      inject_gate:
+        description: "test hook: make this module answer 402 MODULE_NOT_LICENSED (empty in every normal run)"
+        default: ""
+      only_company:
+        description: "keep only the scenario whose company matches this name (case-insensitive substring)"
+        default: ""
+      repeat_endpoint:
+        description: "repeat mode: one GET path to repeat, e.g. /api/tasks?page=1"
+        default: ""
+      repeat_count:
+        description: "repeat mode: how many times to repeat it (max 200)"
+        default: "10"
       only_story:
         description: "run just this story (permission, hr, client, signup, campaigns, ai_chat). Empty = the hour's rotation."
         default: ""
@@ -132,6 +144,8 @@ jobs:
           COVER_IN: ${{ inputs.cover || 'rotate' }}
           MODULES_IN: ${{ inputs.modules || 'rotate' }}
           ONLY_STORY: ${{ inputs.only_story || '' }}
+          SIM_ONLY_COMPANY: ${{ inputs.only_company || '' }}
+          INJECT_GATE: ${{ inputs.inject_gate || '' }}
           LOAD_ONLY: ${{ inputs.load_only }}
         run: |
           set -euo pipefail
@@ -152,6 +166,7 @@ jobs:
           EXTRA=""
           if [ "${PROFILE:-workday}" = "peak" ]; then EXTRA="--force"; fi
           if [ -n "${ONLY_STORY:-}" ]; then EXTRA="$EXTRA --only-story ${ONLY_STORY}"; fi
+          if [ -n "${INJECT_GATE:-}" ]; then EXTRA="$EXTRA --inject-module-gate ${INJECT_GATE}"; fi
           # Load-only unless the dispatch says otherwise, including when the input is absent.
           if [ "${LOAD_ONLY:-true}" != "false" ]; then EXTRA="$EXTRA --skip-isolation-probes"; fi
           echo "soak=${SOAK}m duration=${DURATION}s budget=${BUDGET} workers=${WORKERS_IN:-2} profile=${PROFILE:-workday}"
@@ -163,6 +178,19 @@ jobs:
             --modules "${MODULES_IN:-rotate}" \
             $EXTRA \
             --state-dir state --out run.json
+
+      - name: Repeat probe
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'repeat'
+        env:
+          REPEAT_ENDPOINT: ${{ inputs.repeat_endpoint || '' }}
+          REPEAT_COUNT: ${{ inputs.repeat_count || '10' }}
+        run: |
+          set -euo pipefail
+          python runner.py --mode repeat --all-scenarios \
+            --repeat-endpoint "${REPEAT_ENDPOINT}" \
+            --repeat-count "${REPEAT_COUNT}" \
+            --state-dir state --out repeat.json
+          cat run-report.md >> "$GITHUB_STEP_SUMMARY" || true
 
       - name: Scheduled soak (hourly)
         if: github.event_name == 'schedule' && github.event.schedule == '0 * * * *'
