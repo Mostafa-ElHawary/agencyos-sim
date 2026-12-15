@@ -1,0 +1,24 @@
+{
+  "run_id": "49636943551",
+  "run_number": "229",
+  "run_attempt": "1",
+  "workflow": "sim",
+  "job": "daily",
+  "event": "workflow_dispatch",
+  "mode": "report",
+  "ref": "fix/early-end-and-closing-numbers",
+  "sha": "73f2e1462bfce68d0a8820d4bfbef5924ba778a4",
+  "written_at": "2026-12-15T20:14:16.749426+00:00",
+  "files": [
+    "alert.json",
+    "alert.md",
+    "report.json",
+    "report.md"
+  ],
+  "alert_count": 3,
+  "alerts": [
+    "p95 doubled: POST /api/identity/auth/register/owner 781ms -> 10294ms (x13.18)",
+    "new error: POST /api/identity/auth/register/owner | 503 |  (x5)",
+    "new error: GET /api/identity/signup-policy | 503 |  (x4)"
+  ]
+}
