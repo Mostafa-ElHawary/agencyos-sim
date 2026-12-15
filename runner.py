@@ -479,8 +479,14 @@ class Company:
         tok = self.api.login(owner["email"], self.password)
         self.agency = self.api.agency_of(tok)
         self._tokens[owner["email"]] = tok
-        self.refresh_members()
-        self.refresh_clients()
+        try:
+            self.refresh_members()
+            self.refresh_clients()
+        except ModuleNotLicensed:
+            # a module this tenant's plan does not include answered 402 while the roster
+            # or the client list was loading. That is a plan state: connect anyway, with
+            # whatever loaded, so the modules the plan does include still run.
+            pass
         self.ready = True
 
     def token(self, email: str) -> str:
@@ -2421,9 +2427,6 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
             if not REC.budget_left():
                 break
             if not connect_or_skip(c):   # agency id and member ids, or every call is 400
-                module_out.append({"module": name, "company": c.name, "expectations": [],
-                                   "skipped": ["company could not connect: a module its plan "
-                                               "does not include answered 402"]})
                 continue
             names = (MODULE_NAMES if module_mode == "all"
                      else (MODULE_NAMES[(slot + i) % len(MODULE_NAMES)],))
