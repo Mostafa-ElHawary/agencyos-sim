@@ -2336,6 +2336,18 @@ def run_story_set(api: Api, companies: list[Company], slot: int, args) -> list:
     return out
 
 
+def mark_gated(modules: list) -> None:
+    """A 402 MODULE_NOT_LICENSED is the plan gate answering, not a product failure.
+
+    It gets its own verdict so a red rollup never means "the test hook worked", and
+    so a real plan gap is counted apart from a defect and apart from a skip.
+    """
+    for m in modules or []:
+        for ex in m.get("expectations") or []:
+            if str(ex.get("got")) == "402" and "MODULE_NOT_LICENSED" in str(ex.get("note") or ""):
+                ex["verdict"] = "gated"
+
+
 def connect_or_skip(c: "Company") -> bool:
     """Connect a company, or skip it when its plan gates a module.
 
@@ -2464,6 +2476,7 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
             module_out.append({"module": "client-resolution", "company": probe.name,
                                "expectations": [],
                                "skipped": [f"harness error: {type(e).__name__}: {e}"]})
+    mark_gated(module_out)
     info["modules"] = module_out
     # hold back the budget the late module episodes need: the burst would
     # otherwise spend every last request before they run
@@ -4368,6 +4381,10 @@ def build_report(state_dir: Path, hours: int = 24, counts: dict | None = None,
         "row_counts": counts or {},
         "growth": growth or {},
         "mix": [f"{persona}: {action}" for persona, action in MIX_STEPS],
+        "gated": sum(1 for e in cur_entries
+                     for m in (e.get("modules") or [])
+                     for ex in (m.get("expectations") or [])
+                     if ex.get("verdict") == "gated"),
         "degraded_runs": sum(1 for e in cur_entries
                              if e.get("degraded") or e.get("unlicensed")),
         "unlicensed": sorted({m for e in cur_entries for m in (e.get("unlicensed") or {})}),
@@ -4477,6 +4494,10 @@ def report_markdown(rep: dict) -> str:
     lines.append(f"{cov.get('stories_run', 0)} stories ran against {cov.get('endpoints', 0)} endpoints; "
                  f"{rep.get('blocked_steps', 0)} steps ended blocked and are listed above as blocked, "
                  "not as passing. Modules with no story yet are not exercised by this window.")
+    if rep.get("gated"):
+        lines.append(f"Gated: {rep['gated']} expectation(s) answered 402 MODULE_NOT_LICENSED "
+                     "(the tenant's plan does not include the module). Counted separately from "
+                     "failures and from skips.")
     if rep.get("unlicensed"):
         lines.append(f"Degraded window: {rep.get('degraded_runs', 0)} runs hit a module gate; "
                      f"not licensed for their tenant: {', '.join(rep['unlicensed'])}. "
