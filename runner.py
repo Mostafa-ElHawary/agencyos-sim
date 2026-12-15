@@ -2330,6 +2330,21 @@ def run_story_set(api: Api, companies: list[Company], slot: int, args) -> list:
     return out
 
 
+def connect_or_skip(c: "Company") -> bool:
+    """Connect a company, or skip it when its plan gates a module.
+
+    A 402 during connect is a plan state, not a product failure: the company is
+    left out of this run and the run is marked degraded, rather than the run
+    dying at sign-in before it has tested anything.
+    """
+    try:
+        if not c.ready:
+            c.connect()
+        return True
+    except ModuleNotLicensed:
+        return False
+
+
 def mode_live(api: Api, companies: list[Company], args) -> dict:
     moment = now_cairo()
     run_start = datetime.now(UTC).isoformat()   # module episodes assert against it
@@ -2348,8 +2363,7 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
     sample = sorted(companies, key=lambda c: (c.sc.get("profile") or "") not in
                     ("mixed_volume", "finance_heavy"))[:2]
     for c in sample:
-        if not c.ready:
-            c.connect()              # agency id is only known after connecting
+        connect_or_skip(c)           # agency id is only known after connecting
     db_counts = db_row_counts([c.agency for c in sample if c.agency])
     if db_counts:
         counts_now, count_source, partial = db_counts, "database", []
@@ -2406,8 +2420,11 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
         for i, c in enumerate(targets):
             if not REC.budget_left():
                 break
-            if not c.ready:
-                c.connect()      # agency id and member ids, or every call is 400
+            if not connect_or_skip(c):   # agency id and member ids, or every call is 400
+                module_out.append({"module": name, "company": c.name, "expectations": [],
+                                   "skipped": ["company could not connect: a module its plan "
+                                               "does not include answered 402"]})
+                continue
             names = (MODULE_NAMES if module_mode == "all"
                      else (MODULE_NAMES[(slot + i) % len(MODULE_NAMES)],))
             for name in names:

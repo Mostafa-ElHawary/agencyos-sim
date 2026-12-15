@@ -190,6 +190,8 @@ jobs:
             --repeat-endpoint "${REPEAT_ENDPOINT}" \
             --repeat-count "${REPEAT_COUNT}" \
             --state-dir state --out repeat.json
+          echo "--- repeat.json"
+          cat repeat.json || true
           cat run-report.md >> "$GITHUB_STEP_SUMMARY" || true
 
       - name: Scheduled soak (hourly)
