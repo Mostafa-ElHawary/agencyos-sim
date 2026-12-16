@@ -349,6 +349,12 @@ class Api:
         if soft and err and status < 500:
             err = None
             code = "soft:" + code
+        # the project creator is already a member, so a repeat run that adds them
+        # again gets a 409 the API is right to send and the story expects. It says
+        # nothing about the product, so it is not counted as an error.
+        if label == "add_member" and status == 409:
+            err = None
+            code = "expected: already a member"
         expected_refusal = ""
         if status == 403 and any(path.startswith(p) for p in PORTAL_SCOPES):
             since = PORTAL_DISABLED.get(company or "") or 0.0
