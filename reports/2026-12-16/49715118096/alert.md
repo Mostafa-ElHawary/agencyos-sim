@@ -1,28 +1,28 @@
-# AgencyOS simulation report - 2026-12-16T01:05Z
+# AgencyOS simulation report - 2026-12-16T04:03Z
 
-Window: last 24h - 6 bursts, 2396 requests (788 writes), error rate 4.0%, cold starts 0
+Window: last 24h - 8 bursts, 3170 requests (1022 writes), error rate 3.5%, cold starts 0
 
-Runs fired: 6 in the last 24h.
+Runs fired: 8 in the last 24h.
 
 ## Modules exercised (requests / writes / errors)
 
 | module | requests | writes | errors |
 |---|---|---|---|
-| billing | 108 | 0 | 0 |
-| content | 50 | 23 | 7 |
-| crm | 281 | 23 | 18 |
-| finance | 54 | 35 | 0 |
-| hr | 120 | 0 | 20 |
-| identity | 595 | 5 | 9 |
-| notifications | 54 | 18 | 0 |
-| other | 82 | 27 | 0 |
-| portal | 316 | 128 | 20 |
-| projects | 246 | 207 | 23 |
-| reports | 3 | 0 | 0 |
-| settings | 110 | 36 | 0 |
-| taskmanagement | 105 | 94 | 0 |
-| tenant | 260 | 170 | 0 |
-| timetracking | 29 | 22 | 0 |
+| billing | 144 | 0 | 0 |
+| content | 66 | 31 | 9 |
+| crm | 389 | 31 | 24 |
+| finance | 73 | 47 | 0 |
+| hr | 150 | 0 | 20 |
+| identity | 787 | 5 | 9 |
+| notifications | 72 | 24 | 0 |
+| other | 142 | 41 | 0 |
+| portal | 358 | 134 | 20 |
+| projects | 340 | 281 | 31 |
+| reports | 4 | 0 | 0 |
+| settings | 140 | 48 | 0 |
+| taskmanagement | 144 | 128 | 0 |
+| tenant | 344 | 222 | 0 |
+| timetracking | 38 | 30 | 0 |
 
 Story mix per run: pm: create_project, pm: create_task, am: create_content, am: create_invoice, designer: log_time, sales: create_lead, am: read.
 
@@ -30,12 +30,12 @@ Story mix per run: pm: create_project, pm: create_task, am: create_content, am: 
 
 | endpoint | status | count | sample body |
 |---|---|---|---|
+| `POST /api/projects/{id}/members` | 403 | 23 | {"error":"FORBIDDEN","message":"Your role does not allow this action.","permission":"projects.update"} |
 | `GET /api/hr/employees` | 403 | 20 | {"error":"FORBIDDEN","message":"Your role does not allow this action.","permission":"hr.view","permissions":["hr.view","hr.manage"]} |
-| `POST /api/projects/{id}/members` | 403 | 17 | {"error":"FORBIDDEN","message":"Your role does not allow this action.","permission":"projects.update"} |
-| `GET /api/crm/clients/{id}` | 403 | 12 | {"error":"FORBIDDEN","permissions":["clients.view"]} |
-| `POST /api/projects` | 403 | 6 | {"error":"FORBIDDEN","message":"Your role does not allow this action.","permission":"projects.create"} |
-| `POST /api/content/{id}/submit-review` | 403 | 6 | {"error":"FORBIDDEN","message":"Your role does not allow this action.","permission":"content.publish"} |
-| `POST /api/crm/leads` | 403 | 6 | {"error":"FORBIDDEN","permissions":["leads.create"]} |
+| `GET /api/crm/clients/{id}` | 403 | 16 | {"error":"FORBIDDEN","permissions":["clients.view"]} |
+| `POST /api/projects` | 403 | 8 | {"error":"FORBIDDEN","message":"Your role does not allow this action.","permission":"projects.create"} |
+| `POST /api/content/{id}/submit-review` | 403 | 8 | {"error":"FORBIDDEN","message":"Your role does not allow this action.","permission":"content.publish"} |
+| `POST /api/crm/leads` | 403 | 8 | {"error":"FORBIDDEN","permissions":["leads.create"]} |
 | `POST /api/identity/auth/register/owner` | 503 | 5 | Deploying 51493199d603, back in a moment. |
 | `GET /api/identity/signup-policy` | 503 | 4 | Deploying 51493199d603, back in a moment. |
 | `POST /api/content` | 400 | 1 | {"type":"https://httpstatuses.io/400","title":"Bad Request","status":400,"detail":"ClientId does not exist in this agency.","message":"ClientId does not exist i |
@@ -394,47 +394,113 @@ Story mix per run: pm: create_project, pm: create_task, am: create_content, am: 
     question answered: seconds=8.6, replyType=unverified_answer
 2026-12-15 09:39Z - Mosaic House - ai_chat
     question answered: seconds=4.66, replyType=unverified_answer
+2026-12-16 02:40Z - Cairo Canvas - campaigns
+    list campaigns: rows=0
+    create campaign: id=f5fa470a-aa91-4859-9ff3-9444611dbd63, name=SIM-campaign-1797389169
+    read the campaign back: result=ok
+    campaign detail (created): name=SIM-campaign-1797389169
+    campaign metrics (created): points=0
+2026-12-16 02:40Z - Delta Sparks - campaigns
+    list campaigns: rows=0
+    create campaign: id=d9454a73-2ff9-40d3-9063-6444e2978c5e, name=SIM-campaign-1797389174
+    read the campaign back: result=ok
+    campaign detail (created): name=SIM-campaign-1797389174
+    campaign metrics (created): points=0
+2026-12-16 02:40Z - Dune & Dot - campaigns
+    list campaigns: rows=0
+    create campaign: id=de0a5e8c-fa76-49ec-a14c-88157c7f1ff6, name=SIM-campaign-1797389178
+    read the campaign back: result=ok
+    campaign detail (created): name=SIM-campaign-1797389178
+    campaign metrics (created): points=0
+2026-12-16 02:40Z - Falcon Frame - campaigns
+    list campaigns: rows=0
+    create campaign: id=05d219c7-0cce-4ef5-a412-c4da77736c1b, name=SIM-campaign-1797389182
+    read the campaign back: result=ok
+    campaign detail (created): name=SIM-campaign-1797389182
+    campaign metrics (created): points=0
+2026-12-16 02:40Z - Gulf Reach Media - campaigns
+    list campaigns: rows=0
+    create campaign: id=2884dcc4-1425-4319-9a37-e3ce1cdb1808, name=SIM-campaign-1797389186
+    read the campaign back: result=ok
+    campaign detail (created): name=SIM-campaign-1797389186
+    campaign metrics (created): points=0
+2026-12-16 02:40Z - Nile & Co. Creative - campaigns
+    list campaigns: rows=0
+    create campaign: id=7d7795de-b6be-4ca8-b8d7-dcc2e0e25e2c, name=SIM-campaign-1797389191
+    read the campaign back: result=ok
+    campaign detail (created): name=SIM-campaign-1797389191
+    campaign metrics (created): points=0
+2026-12-16 02:40Z - Oasis Nine - campaigns
+    list campaigns: rows=0
+    create campaign: id=d8887cb9-8f6a-4333-9173-2db38932f303, name=SIM-campaign-1797389195
+    read the campaign back: result=ok
+    campaign detail (created): name=SIM-campaign-1797389195
+    campaign metrics (created): points=0
+2026-12-16 02:40Z - Palm Line Agency - campaigns
+    list campaigns: rows=0
+    create campaign: id=10a0a707-8d40-4ba5-af2a-89dcfeec6b6b, name=SIM-campaign-1797389199
+    read the campaign back: result=ok
+    campaign detail (created): name=SIM-campaign-1797389199
+    campaign metrics (created): points=0
+2026-12-16 02:40Z - Sahara Studio - campaigns
+    list campaigns: rows=0
+    create campaign: id=dd4be430-fc1e-4825-b575-490ec5fad6a6, name=SIM-campaign-1797389203
+    read the campaign back: result=ok
+    campaign detail (created): name=SIM-campaign-1797389203
+    campaign metrics (created): points=0
+2026-12-16 02:40Z - Mosaic House - campaigns
+    list campaigns: rows=0
+    create campaign: id=4cf2b5bb-e7f3-4e3a-b9d1-1591ee35b732, name=SIM-campaign-1797389207
+    read the campaign back: result=ok
+    campaign detail (created): name=SIM-campaign-1797389207
+    campaign metrics (created): points=0
+2026-12-16 03:40Z - Nile & Co. Creative - ai_chat
+    capability turn: seconds=9.18, replyType=unverified_answer, expected=unverified_answer
+    grounded count turn: seconds=4.14, replyType=action_result, expected=action_result
+    act decision turn: seconds=8.91, replyType=unverified_answer, expected=action_proposal/action_result
+    refusal turn: seconds=4.39, replyType=unverified_answer, expected=answer/unverified_answer
 ```
 
 ## Findings
+- Nile & Co. Creative: the act decision turn came back as 'unverified_answer', expected action_proposal/action_result - a write comes back as a protected preview, not prose
 - client holds no read permission here, so no screen was opened as them
 
 ## Endpoints (cold starts excluded)
 
 | endpoint | n | err% | p50 | p95 | p99 | vs prev day |
 |---|---|---|---|---|---|---|
-| `POST /api/ai/chat` | 17 | 0.0% | 8602 | 30005 | 84942 | x9.75 |
+| `POST /api/ai/chat` | 21 | 0.0% | 8602 | 30005 | 84942 | x9.75 |
 | `POST /api/identity/auth/register/owner` | 5 | 100.0% | 363 | 10294 | 10294 | x13.18 |
-| `POST /api/identity/auth/login` | 241 | 0.0% | 709 | 899 | 1047 | x0.96 |
-| `GET /api/crm/client-portal/access` | 18 | 0.0% | 697 | 886 | 962 | x0.94 |
-| `GET /api/content/kanban` | 11 | 0.0% | 593 | 853 | 853 | x0.90 |
-| `GET /api/tenant/agencies/{id}/team-members` | 90 | 0.0% | 518 | 850 | 961 | x0.95 |
-| `GET /api/projects` | 39 | 0.0% | 634 | 828 | 854 | x0.86 |
-| `POST /api/finance/invoices/{id}/send` | 6 | 0.0% | 695 | 792 | 792 | x0.05 |
-| `POST /api/timetracking/entries` | 22 | 0.0% | 552 | 751 | 874 | x0.94 |
-| `PUT /api/tenant/agencies/{id}/team-members/{id}/permission-overrides` | 170 | 0.0% | 406 | 734 | 837 | x1.00 |
-| `GET /api/timetracking/entries` | 7 | 0.0% | 602 | 734 | 734 | x0.97 |
-| `GET /api/crm/clients` | 113 | 0.0% | 550 | 721 | 804 | x0.83 |
-| `GET /api/identity/profile` | 38 | 0.0% | 363 | 701 | 797 | x0.92 |
-| `GET /api/hr/attendance` | 18 | 0.0% | 431 | 700 | 880 | x0.96 |
-| `GET /api/subscriptions/plans` | 18 | 0.0% | 453 | 696 | 827 | x1.00 |
-| `GET /api/crm/client-portal/requests` | 28 | 35.7% | 362 | 681 | 692 | x0.87 |
-| `GET /api/crm/client-portal/requests/{id}` | 28 | 0.0% | 374 | 666 | 5276 | x0.96 |
-| `POST /api/tasks` | 33 | 0.0% | 487 | 666 | 716 | x0.94 |
-| `POST /api/tasks/{id}/submit-review` | 11 | 0.0% | 580 | 658 | 658 | x0.81 |
-| `POST /api/tasks/{id}/comments` | 23 | 0.0% | 456 | 642 | 703 | x0.83 |
+| `GET /api/finance/invoices` | 2 | 0.0% | 493 | 1093 | 1093 | x1.88 |
+| `GET /api/projects` | 59 | 0.0% | 738 | 1014 | 1032 | x1.06 |
+| `GET /api/tenant/agencies/{id}/team-members` | 122 | 0.0% | 594 | 961 | 1065 | x1.07 |
+| `POST /api/identity/auth/login` | 321 | 0.0% | 732 | 924 | 1087 | x0.99 |
+| `POST /api/finance/invoices/{id}/send` | 8 | 0.0% | 757 | 901 | 901 | x0.05 |
+| `GET /api/crm/client-portal/access` | 24 | 0.0% | 748 | 894 | 962 | x0.95 |
+| `POST /api/timetracking/entries` | 30 | 0.0% | 575 | 874 | 921 | x1.10 |
+| `GET /api/content/kanban` | 14 | 0.0% | 593 | 853 | 1061 | x0.90 |
+| `GET /api/crm/clients` | 153 | 0.0% | 586 | 829 | 900 | x0.96 |
+| `POST /api/tasks/{id}/submit-review` | 15 | 0.0% | 591 | 778 | 922 | x0.96 |
+| `GET /api/notifications` | 24 | 0.0% | 584 | 764 | 811 | x0.96 |
+| `PUT /api/tenant/agencies/{id}/team-members/{id}/permission-overrides` | 222 | 0.0% | 456 | 744 | 888 | x1.01 |
+| `POST /api/projects` | 84 | 9.5% | 499 | 735 | 776 | x1.03 |
+| `GET /api/timetracking/entries` | 8 | 0.0% | 602 | 734 | 734 | x0.97 |
+| `GET /api/identity/profile` | 44 | 0.0% | 372 | 721 | 797 | x0.94 |
+| `GET /api/subscriptions/me` | 24 | 0.0% | 426 | 711 | 747 | x1.03 |
+| `GET /api/tasks` | 16 | 0.0% | 532 | 711 | 721 | x0.91 |
+| `GET /api/hr/attendance` | 24 | 0.0% | 509 | 700 | 880 | x0.96 |
 
 ## Top 10 slowest (p95)
-- `POST /api/ai/chat` p95 30005ms (n=17)
+- `POST /api/ai/chat` p95 30005ms (n=21)
 - `POST /api/identity/auth/register/owner` p95 10294ms (n=5)
-- `POST /api/identity/auth/login` p95 899ms (n=241)
-- `GET /api/crm/client-portal/access` p95 886ms (n=18)
-- `GET /api/content/kanban` p95 853ms (n=11)
-- `GET /api/tenant/agencies/{id}/team-members` p95 850ms (n=90)
-- `GET /api/projects` p95 828ms (n=39)
-- `POST /api/finance/invoices/{id}/send` p95 792ms (n=6)
-- `POST /api/timetracking/entries` p95 751ms (n=22)
-- `PUT /api/tenant/agencies/{id}/team-members/{id}/permission-overrides` p95 734ms (n=170)
+- `GET /api/projects` p95 1014ms (n=59)
+- `GET /api/tenant/agencies/{id}/team-members` p95 961ms (n=122)
+- `POST /api/identity/auth/login` p95 924ms (n=321)
+- `POST /api/finance/invoices/{id}/send` p95 901ms (n=8)
+- `GET /api/crm/client-portal/access` p95 894ms (n=24)
+- `POST /api/timetracking/entries` p95 874ms (n=30)
+- `GET /api/content/kanban` p95 853ms (n=14)
+- `GET /api/crm/clients` p95 829ms (n=153)
 
 ## New errors
 - POST /api/identity/auth/register/owner | 503 |  x5: Deploying 51493199d603, back in a moment.
@@ -444,4 +510,4 @@ Provider-dependent (queue drainer), reported but not alerted on: POST /api/ai/ch
 
 ## What this window did not cover
 
-60 stories ran against 69 endpoints; 0 steps ended blocked and are listed above as blocked, not as passing. Modules with no story yet are not exercised by this window.
+71 stories ran against 69 endpoints; 0 steps ended blocked and are listed above as blocked, not as passing. Modules with no story yet are not exercised by this window.
