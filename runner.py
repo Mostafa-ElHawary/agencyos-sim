@@ -302,7 +302,7 @@ class Api:
         self.lock = threading.Lock()
 
     def request(self, method: str, path: str, *, token=None, agency=None, workspace=None,
-                payload=None, label=None, write=False, cold=False, soft=False,
+                payload=None, label=None, write=False, cold=False, soft=False, expect=None,
                 actor=None, role=None, obj=None, name=None, detail=None,
                 company=None, timeout=None):
         url = self.base + path
@@ -370,8 +370,12 @@ class Api:
             expected_refusal = "expected: tenant isolation held, the probe asked with another agency's id"
         if status < 400 and (label or "") in ("disable_access", "restore_access"):
             PORTAL_DISABLED[company or ""] = time.time() if label == "disable_access" else 0.0
+        wanted = () if expect is None else (expect if isinstance(expect, (tuple, list, set)) else (expect,))
+        asked_for = bool(wanted) and status in wanted
+        if asked_for and not expected_refusal:
+            expected_refusal = "expected: the story asked for this status"
         REC.add(endpoint=f"{method} {template_path(path)}", status=status, ms=ms,
-                error=err, error_code=code, write=write, cold=cold,
+                error=None if (asked_for or expected_refusal) else err, error_code=code, write=write, cold=cold,
                 label=label or "", response=scrub(body) if err else "",
                 actor=actor or "", role=role or "", obj=obj or "", company=company or "",
                 agency_id=agency or "",
@@ -534,11 +538,11 @@ class Company:
                 return p["name"]
         return ""
 
-    def call(self, email: str, method: str, path: str, payload=None, *, write=False, label=None, soft=False,
+    def call(self, email: str, method: str, path: str, payload=None, *, write=False, label=None, soft=False, expect=None,
              obj=None, detail=None, workspace=None, timeout=None):
         return self.api.request(method, path, token=self.token(email),
                                 agency=self.agency, workspace=workspace, payload=payload,
-                                write=write, label=label, soft=soft,
+                                write=write, label=label, soft=soft, expect=expect,
                                 actor=email, role=self.role_of(email), obj=obj or _obj_from(payload),
                                 name=self.name_of(email), detail=detail, company=self.name, timeout=timeout)
 
@@ -1420,7 +1424,7 @@ def _try(c: "Company", who: str, method: str, path: str, out: dict, *,
          note: str = ""):
     """One call with its expectation attached. Never raises."""
     try:
-        body = c.call(who, method, path, payload, write=write, label=label)
+        body = c.call(who, method, path, payload, write=write, label=label, expect=want)
         got, err = 200, ""
     except SimError as e:
         body, got, err = None, _status_of(e), str(e)[:200]
@@ -3154,7 +3158,7 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
     return out
 
 
-def _probe_call(c: Company, email: str, method: str, path: str, payload=None, label: str = "probe"):
+def _probe_call(c: Company, email: str, method: str, path: str, payload=None, label: str = "probe", expect=None):
     """Did this persona get through? (True, detail) or (False, refusal text).
 
     Judged on the HTTP status alone: a 2xx means the call went through, any
@@ -3162,7 +3166,7 @@ def _probe_call(c: Company, email: str, method: str, path: str, payload=None, la
     because it returns the error body as if the call had succeeded.
     """
     try:
-        c.call(email, method, path, payload, write=(method != "GET"), label=label)
+        c.call(email, method, path, payload, write=(method != "GET"), label=label, expect=expect)
         return True, "call succeeded"
     except SimError as e:
         msg = str(e)
@@ -3180,7 +3184,7 @@ def assert_revoked(c: Company, email: str, key: str, checks: list) -> list:
     """
     out = []
     for method, path, payload, what in checks:
-        allowed, detail = _probe_call(c, email, method, path, payload, label="after_revocation")
+        allowed, detail = _probe_call(c, email, method, path, payload, label="after_revocation", expect=403)
         out.append({"check": what, "stillAllowed": allowed, "detail": detail})
         if allowed:
             note_finding(
@@ -3222,7 +3226,7 @@ def story_permission_revocation(c: Company, rng: random.Random, key: str | None 
         out["blocked"].append(f"the app returned no user id for {target}")
         return out
     override = f"/api/tenant/agencies/{c.agency}/team-members/{uid}/permission-overrides"
-    before, detail = _probe_call(c, target, "GET", path, label="before_grant")
+    before, detail = _probe_call(c, target, "GET", path, label="before_grant", expect=403)
     out["steps"].append({"step": "before grant", "who": c.name_of(target) or c.role_of(target),
                          "allowed": before, "detail": detail})
     if before:
