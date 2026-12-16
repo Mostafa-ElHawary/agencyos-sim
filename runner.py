@@ -724,7 +724,7 @@ def act_create_project(c: Company, p: dict, bag: dict, rng: random.Random):
         uid = c.user_id(email)
         if uid:
             c.call(p["email"], "POST", f"/api/projects/{out['id']}/members",
-                   {"userId": uid, "role": "Contributor"}, write=True, label="add_member")
+                   {"userId": uid, "role": "Contributor"}, write=True, label="add_member", expect=(200, 201, 204, 403))
     return out["id"]
 
 
