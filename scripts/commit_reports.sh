@@ -27,8 +27,10 @@ else
   git rm -rq --cached . >/dev/null 2>&1 || true
 fi
 
-rm -rf reports
-cp -a "$tmp/reports" reports
+# keep every earlier run's report: the branch checkout above already carries them,
+# so merge this run's files in instead of replacing the whole tree
+mkdir -p reports
+cp -a "$tmp/reports/." reports/
 rm -rf "$tmp"
 
 git add -f reports
