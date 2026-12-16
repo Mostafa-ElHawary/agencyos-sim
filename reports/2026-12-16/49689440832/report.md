@@ -1,28 +1,28 @@
-# AgencyOS simulation report - 2026-12-15T20:14Z
+# AgencyOS simulation report - 2026-12-16T01:05Z
 
-Window: last 24h - 8 bursts, 3133 requests (1019 writes), error rate 3.6%, cold starts 0
+Window: last 24h - 6 bursts, 2396 requests (788 writes), error rate 4.0%, cold starts 0
 
-Runs fired: 8 in the last 24h.
+Runs fired: 6 in the last 24h.
 
 ## Modules exercised (requests / writes / errors)
 
 | module | requests | writes | errors |
 |---|---|---|---|
-| billing | 132 | 0 | 0 |
-| content | 63 | 31 | 9 |
-| crm | 387 | 31 | 24 |
-| finance | 71 | 47 | 0 |
-| hr | 135 | 0 | 20 |
-| identity | 800 | 10 | 9 |
-| notifications | 66 | 22 | 0 |
-| other | 138 | 37 | 0 |
-| portal | 344 | 132 | 20 |
-| projects | 344 | 281 | 31 |
-| reports | 4 | 0 | 0 |
-| settings | 130 | 44 | 0 |
-| taskmanagement | 145 | 128 | 0 |
-| tenant | 353 | 226 | 0 |
-| timetracking | 38 | 30 | 0 |
+| billing | 108 | 0 | 0 |
+| content | 50 | 23 | 7 |
+| crm | 281 | 23 | 18 |
+| finance | 54 | 35 | 0 |
+| hr | 120 | 0 | 20 |
+| identity | 595 | 5 | 9 |
+| notifications | 54 | 18 | 0 |
+| other | 82 | 27 | 0 |
+| portal | 316 | 128 | 20 |
+| projects | 246 | 207 | 23 |
+| reports | 3 | 0 | 0 |
+| settings | 110 | 36 | 0 |
+| taskmanagement | 105 | 94 | 0 |
+| tenant | 260 | 170 | 0 |
+| timetracking | 29 | 22 | 0 |
 
 Story mix per run: pm: create_project, pm: create_task, am: create_content, am: create_invoice, designer: log_time, sales: create_lead, am: read.
 
@@ -30,18 +30,17 @@ Story mix per run: pm: create_project, pm: create_task, am: create_content, am: 
 
 | endpoint | status | count | sample body |
 |---|---|---|---|
-| `POST /api/projects/{id}/members` | 403 | 23 | {"error":"FORBIDDEN","message":"Your role does not allow this action.","permission":"projects.update"} |
 | `GET /api/hr/employees` | 403 | 20 | {"error":"FORBIDDEN","message":"Your role does not allow this action.","permission":"hr.view","permissions":["hr.view","hr.manage"]} |
-| `GET /api/crm/clients/{id}` | 403 | 16 | {"error":"FORBIDDEN","permissions":["clients.view"]} |
-| `POST /api/projects` | 403 | 8 | {"error":"FORBIDDEN","message":"Your role does not allow this action.","permission":"projects.create"} |
-| `POST /api/content/{id}/submit-review` | 403 | 8 | {"error":"FORBIDDEN","message":"Your role does not allow this action.","permission":"content.publish"} |
-| `POST /api/crm/leads` | 403 | 8 | {"error":"FORBIDDEN","permissions":["leads.create"]} |
+| `POST /api/projects/{id}/members` | 403 | 17 | {"error":"FORBIDDEN","message":"Your role does not allow this action.","permission":"projects.update"} |
+| `GET /api/crm/clients/{id}` | 403 | 12 | {"error":"FORBIDDEN","permissions":["clients.view"]} |
+| `POST /api/projects` | 403 | 6 | {"error":"FORBIDDEN","message":"Your role does not allow this action.","permission":"projects.create"} |
+| `POST /api/content/{id}/submit-review` | 403 | 6 | {"error":"FORBIDDEN","message":"Your role does not allow this action.","permission":"content.publish"} |
+| `POST /api/crm/leads` | 403 | 6 | {"error":"FORBIDDEN","permissions":["leads.create"]} |
 | `POST /api/identity/auth/register/owner` | 503 | 5 | Deploying 51493199d603, back in a moment. |
 | `GET /api/identity/signup-policy` | 503 | 4 | Deploying 51493199d603, back in a moment. |
 | `POST /api/content` | 400 | 1 | {"type":"https://httpstatuses.io/400","title":"Bad Request","status":400,"detail":"ClientId does not exist in this agency.","message":"ClientId does not exist i |
 
 ## Alerts
-- p95 doubled: POST /api/identity/auth/register/owner 781ms -> 10294ms (x13.18)
 - new error: POST /api/identity/auth/register/owner | 503 |  (x5)
 - new error: GET /api/identity/signup-policy | 503 |  (x4)
 
@@ -395,116 +394,6 @@ Story mix per run: pm: create_project, pm: create_task, am: create_content, am: 
     question answered: seconds=8.6, replyType=unverified_answer
 2026-12-15 09:39Z - Mosaic House - ai_chat
     question answered: seconds=4.66, replyType=unverified_answer
-2026-12-15 19:57Z - Cairo Canvas - the hour's story
-    register: agencyId=00000000-0000-0000-0000-000000000000, userId=931d265a-fd66-4a8f-8aca-8e558fb8db89
-    create agency: agencyId=d5e55004-9afc-4b13-ad1d-595d9ff607b2
-    context: agencyId=d5e55004-9afc-4b13-ad1d-595d9ff607b2, role=['Owner']
-    invite: invitationId=585fe7f2-bf28-4bd4-8bb8-ddff563a6271
-    isolation: skipped=load-only run: the cross-tenant probe runs in the isolation workflow
-    blocked: invitation email not attempted: the host has no mail sender configured, so the invitation token was read from the agency's invitation list
-    blocked: accept invitation not attemptable: no invitation email is sent (no mail sender on host) and the app returns no invitation token by design, so the accept leg cannot run on this host
-2026-12-15 19:57Z - Delta Sparks - the hour's story
-    register: agencyId=00000000-0000-0000-0000-000000000000, userId=f20fb612-4969-4169-9e5c-126977180f5f
-    create agency: agencyId=976c2962-f353-4d3e-9f0c-f4dd1ff99b5d
-    context: agencyId=976c2962-f353-4d3e-9f0c-f4dd1ff99b5d, role=['Owner']
-    invite: invitationId=4262f65e-2201-4b45-8775-f51204203383
-    isolation: skipped=load-only run: the cross-tenant probe runs in the isolation workflow
-    blocked: invitation email not attempted: the host has no mail sender configured, so the invitation token was read from the agency's invitation list
-    blocked: accept invitation not attemptable: no invitation email is sent (no mail sender on host) and the app returns no invitation token by design, so the accept leg cannot run on this host
-2026-12-15 19:57Z - Dune & Dot - the hour's story
-    register: agencyId=00000000-0000-0000-0000-000000000000, userId=73fd7f32-ea8c-4b95-946f-614495f220af
-    create agency: agencyId=4298d7b5-a39a-45d6-8740-9fceef6d05f4
-    context: agencyId=4298d7b5-a39a-45d6-8740-9fceef6d05f4, role=['Owner']
-    invite: invitationId=47b7b2c3-d0ee-4595-9aa9-df93030b87b8
-    isolation: skipped=load-only run: the cross-tenant probe runs in the isolation workflow
-    blocked: invitation email not attempted: the host has no mail sender configured, so the invitation token was read from the agency's invitation list
-    blocked: accept invitation not attemptable: no invitation email is sent (no mail sender on host) and the app returns no invitation token by design, so the accept leg cannot run on this host
-2026-12-15 19:57Z - Falcon Frame - the hour's story
-    register: agencyId=00000000-0000-0000-0000-000000000000, userId=6eb18b64-e70c-461c-a32c-f081b18700f4
-    create agency: agencyId=3309acc6-af15-4cc0-95ce-65b1b8bf7382
-    context: agencyId=3309acc6-af15-4cc0-95ce-65b1b8bf7382, role=['Owner']
-    invite: invitationId=887dcda8-e5f1-445f-a40b-f78a999a1eec
-    isolation: skipped=load-only run: the cross-tenant probe runs in the isolation workflow
-    blocked: invitation email not attempted: the host has no mail sender configured, so the invitation token was read from the agency's invitation list
-    blocked: accept invitation not attemptable: no invitation email is sent (no mail sender on host) and the app returns no invitation token by design, so the accept leg cannot run on this host
-2026-12-15 19:57Z - Gulf Reach Media - the hour's story
-    register: agencyId=00000000-0000-0000-0000-000000000000, userId=46205dcf-1b95-4d76-b76e-71380da8c1e8
-    create agency: agencyId=f8d9304e-ab63-488a-9a42-fedfa2954d4b
-    context: agencyId=f8d9304e-ab63-488a-9a42-fedfa2954d4b, role=['Owner']
-    invite: invitationId=53f7a1e7-789b-407b-a822-4d692e154b62
-    isolation: skipped=load-only run: the cross-tenant probe runs in the isolation workflow
-    blocked: invitation email not attempted: the host has no mail sender configured, so the invitation token was read from the agency's invitation list
-    blocked: accept invitation not attemptable: no invitation email is sent (no mail sender on host) and the app returns no invitation token by design, so the accept leg cannot run on this host
-2026-12-15 19:57Z - Nile & Co. Creative - the hour's story
-    blocked: signup leg not attempted: the app allows 5 owner signups per hour per IP and this run already used 5
-2026-12-15 19:57Z - Oasis Nine - the hour's story
-    blocked: signup leg not attempted: the app allows 5 owner signups per hour per IP and this run already used 5
-2026-12-15 19:57Z - Palm Line Agency - the hour's story
-    blocked: signup leg not attempted: the app allows 5 owner signups per hour per IP and this run already used 5
-2026-12-15 19:57Z - Sahara Studio - the hour's story
-    blocked: signup leg not attempted: the app allows 5 owner signups per hour per IP and this run already used 5
-2026-12-15 19:57Z - Mosaic House - the hour's story
-    blocked: signup leg not attempted: the app allows 5 owner signups per hour per IP and this run already used 5
-2026-12-15 20:03Z - Cairo Canvas - campaigns
-    list campaigns: rows=0
-    create campaign: id=af8f4569-bf19-413c-8ad7-dbf7ba4e7ec7, name=SIM-campaign-1797365272
-    read the campaign back: result=ok
-    campaign detail (created): name=SIM-campaign-1797365272
-    campaign metrics (created): points=0
-2026-12-15 20:03Z - Delta Sparks - campaigns
-    list campaigns: rows=0
-    create campaign: id=88f3651c-0bcf-4a40-aff3-003cd7e46081, name=SIM-campaign-1797365275
-    read the campaign back: result=ok
-    campaign detail (created): name=SIM-campaign-1797365275
-    campaign metrics (created): points=0
-2026-12-15 20:03Z - Dune & Dot - campaigns
-    list campaigns: rows=0
-    create campaign: id=9cfc5093-6ee4-43ca-817e-db7f29b30f40, name=SIM-campaign-1797365278
-    read the campaign back: result=ok
-    campaign detail (created): name=SIM-campaign-1797365278
-    campaign metrics (created): points=0
-2026-12-15 20:03Z - Falcon Frame - campaigns
-    list campaigns: rows=0
-    create campaign: id=e03cbb42-1a4e-43f4-9138-fe79d3ee9fe4, name=SIM-campaign-1797365281
-    read the campaign back: result=ok
-    campaign detail (created): name=SIM-campaign-1797365281
-    campaign metrics (created): points=0
-2026-12-15 20:03Z - Gulf Reach Media - campaigns
-    list campaigns: rows=0
-    create campaign: id=90063edf-effb-450c-bc85-33a60fc13bc1, name=SIM-campaign-1797365283
-    read the campaign back: result=ok
-    campaign detail (created): name=SIM-campaign-1797365283
-    campaign metrics (created): points=0
-2026-12-15 20:03Z - Nile & Co. Creative - campaigns
-    list campaigns: rows=0
-    create campaign: id=105c600b-86df-44cd-a000-baa8f7e1ec21, name=SIM-campaign-1797365286
-    read the campaign back: result=ok
-    campaign detail (created): name=SIM-campaign-1797365286
-    campaign metrics (created): points=0
-2026-12-15 20:03Z - Oasis Nine - campaigns
-    list campaigns: rows=0
-    create campaign: id=2acf0981-dcdb-48df-8439-55578f5c9e9d, name=SIM-campaign-1797365289
-    read the campaign back: result=ok
-    campaign detail (created): name=SIM-campaign-1797365289
-    campaign metrics (created): points=0
-2026-12-15 20:03Z - Palm Line Agency - campaigns
-    list campaigns: rows=0
-    create campaign: id=c0496c05-9239-4936-8077-4aab590e1e2e, name=SIM-campaign-1797365292
-    read the campaign back: result=ok
-    campaign detail (created): name=SIM-campaign-1797365292
-    campaign metrics (created): points=0
-2026-12-15 20:03Z - Sahara Studio - campaigns
-    list campaigns: rows=0
-    create campaign: id=689a9243-9e12-4139-8124-1b15e4dd74c2, name=SIM-campaign-1797365294
-    read the campaign back: result=ok
-    campaign detail (created): name=SIM-campaign-1797365294
-    campaign metrics (created): points=0
-2026-12-15 20:03Z - Mosaic House - campaigns
-    list campaigns: rows=0
-    create campaign: id=074d5cf5-a1b7-4ba3-92c4-b4560c483908, name=SIM-campaign-1797365298
-    read the campaign back: result=ok
-    campaign detail (created): name=SIM-campaign-1797365298
-    campaign metrics (created): points=0
 ```
 
 ## Findings
@@ -515,37 +404,37 @@ Story mix per run: pm: create_project, pm: create_task, am: create_content, am: 
 | endpoint | n | err% | p50 | p95 | p99 | vs prev day |
 |---|---|---|---|---|---|---|
 | `POST /api/ai/chat` | 17 | 0.0% | 8602 | 30005 | 84942 | x9.75 |
-| `POST /api/identity/auth/register/owner` | 10 | 50.0% | 468 | 10294 | 10294 | x13.18 |
-| `POST /api/tenant/agencies` | 5 | 0.0% | 1422 | 1658 | 1658 | x0.50 |
-| `GET /api/crm/client-portal/access` | 22 | 0.0% | 647 | 886 | 962 | x0.94 |
-| `POST /api/identity/auth/login` | 322 | 0.0% | 700 | 883 | 1007 | x0.95 |
-| `GET /api/tenant/agencies/{id}/team-members` | 122 | 0.0% | 507 | 828 | 961 | x0.93 |
-| `GET /api/projects` | 63 | 0.0% | 601 | 820 | 832 | x0.86 |
-| `POST /api/finance/invoices/{id}/send` | 8 | 0.0% | 702 | 792 | 792 | x0.05 |
-| `POST /api/timetracking/entries` | 30 | 0.0% | 502 | 751 | 874 | x0.94 |
-| `GET /api/crm/clients` | 151 | 0.0% | 549 | 750 | 829 | x0.87 |
-| `GET /api/timetracking/entries` | 8 | 0.0% | 602 | 734 | 734 | x0.97 |
-| `GET /api/identity/profile` | 42 | 0.0% | 367 | 701 | 797 | x0.92 |
-| `GET /api/hr/attendance` | 21 | 0.0% | 431 | 700 | 880 | x0.96 |
-| `GET /api/subscriptions/plans` | 22 | 0.0% | 453 | 696 | 827 | x1.00 |
-| `POST /api/projects` | 84 | 9.5% | 440 | 679 | 823 | x0.95 |
-| `POST /api/tasks` | 45 | 0.0% | 470 | 666 | 716 | x0.94 |
-| `PUT /api/tenant/agencies/{id}/team-members/{id}/permission-overrides` | 216 | 0.0% | 393 | 663 | 837 | x0.90 |
-| `POST /api/tenant/agencies/{id}/invitations/team-member` | 5 | 0.0% | 556 | 660 | 660 | x0.88 |
-| `POST /api/tasks/{id}/submit-review` | 15 | 0.0% | 568 | 648 | 658 | x0.80 |
-| `GET /api/reports/monthly` | 4 | 0.0% | 562 | 637 | 637 | x0.72 |
+| `POST /api/identity/auth/register/owner` | 5 | 100.0% | 363 | 10294 | 10294 | x13.18 |
+| `POST /api/identity/auth/login` | 241 | 0.0% | 709 | 899 | 1047 | x0.96 |
+| `GET /api/crm/client-portal/access` | 18 | 0.0% | 697 | 886 | 962 | x0.94 |
+| `GET /api/content/kanban` | 11 | 0.0% | 593 | 853 | 853 | x0.90 |
+| `GET /api/tenant/agencies/{id}/team-members` | 90 | 0.0% | 518 | 850 | 961 | x0.95 |
+| `GET /api/projects` | 39 | 0.0% | 634 | 828 | 854 | x0.86 |
+| `POST /api/finance/invoices/{id}/send` | 6 | 0.0% | 695 | 792 | 792 | x0.05 |
+| `POST /api/timetracking/entries` | 22 | 0.0% | 552 | 751 | 874 | x0.94 |
+| `PUT /api/tenant/agencies/{id}/team-members/{id}/permission-overrides` | 170 | 0.0% | 406 | 734 | 837 | x1.00 |
+| `GET /api/timetracking/entries` | 7 | 0.0% | 602 | 734 | 734 | x0.97 |
+| `GET /api/crm/clients` | 113 | 0.0% | 550 | 721 | 804 | x0.83 |
+| `GET /api/identity/profile` | 38 | 0.0% | 363 | 701 | 797 | x0.92 |
+| `GET /api/hr/attendance` | 18 | 0.0% | 431 | 700 | 880 | x0.96 |
+| `GET /api/subscriptions/plans` | 18 | 0.0% | 453 | 696 | 827 | x1.00 |
+| `GET /api/crm/client-portal/requests` | 28 | 35.7% | 362 | 681 | 692 | x0.87 |
+| `GET /api/crm/client-portal/requests/{id}` | 28 | 0.0% | 374 | 666 | 5276 | x0.96 |
+| `POST /api/tasks` | 33 | 0.0% | 487 | 666 | 716 | x0.94 |
+| `POST /api/tasks/{id}/submit-review` | 11 | 0.0% | 580 | 658 | 658 | x0.81 |
+| `POST /api/tasks/{id}/comments` | 23 | 0.0% | 456 | 642 | 703 | x0.83 |
 
 ## Top 10 slowest (p95)
 - `POST /api/ai/chat` p95 30005ms (n=17)
-- `POST /api/identity/auth/register/owner` p95 10294ms (n=10)
-- `POST /api/tenant/agencies` p95 1658ms (n=5)
-- `GET /api/crm/client-portal/access` p95 886ms (n=22)
-- `POST /api/identity/auth/login` p95 883ms (n=322)
-- `GET /api/tenant/agencies/{id}/team-members` p95 828ms (n=122)
-- `GET /api/projects` p95 820ms (n=63)
-- `POST /api/finance/invoices/{id}/send` p95 792ms (n=8)
-- `POST /api/timetracking/entries` p95 751ms (n=30)
-- `GET /api/crm/clients` p95 750ms (n=151)
+- `POST /api/identity/auth/register/owner` p95 10294ms (n=5)
+- `POST /api/identity/auth/login` p95 899ms (n=241)
+- `GET /api/crm/client-portal/access` p95 886ms (n=18)
+- `GET /api/content/kanban` p95 853ms (n=11)
+- `GET /api/tenant/agencies/{id}/team-members` p95 850ms (n=90)
+- `GET /api/projects` p95 828ms (n=39)
+- `POST /api/finance/invoices/{id}/send` p95 792ms (n=6)
+- `POST /api/timetracking/entries` p95 751ms (n=22)
+- `PUT /api/tenant/agencies/{id}/team-members/{id}/permission-overrides` p95 734ms (n=170)
 
 ## New errors
 - POST /api/identity/auth/register/owner | 503 |  x5: Deploying 51493199d603, back in a moment.
@@ -555,4 +444,4 @@ Provider-dependent (queue drainer), reported but not alerted on: POST /api/ai/ch
 
 ## What this window did not cover
 
-80 stories ran against 72 endpoints; 0 steps ended blocked and are listed above as blocked, not as passing. Modules with no story yet are not exercised by this window.
+60 stories ran against 69 endpoints; 0 steps ended blocked and are listed above as blocked, not as passing. Modules with no story yet are not exercised by this window.
