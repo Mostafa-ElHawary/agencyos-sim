@@ -719,15 +719,20 @@ def act_create_project(c: Company, p: dict, bag: dict, rng: random.Random):
     bag["project"] = out["id"]
     bag["client"] = client_id
     # the people who will work on it must be project members before tasks are
-    # assigned; the API already made the creator a member, so adding them again
-    # is a 409 that says nothing about the product
+    # assigned. The API makes the creator a member already, and adding a member
+    # needs projects.update, so the add runs as a persona that holds it rather
+    # than as whoever happened to create the project.
+    bag["members"] = {p["email"]}
+    adder = _actor_for(c, ("projects.update",)) or p["email"]
     for email in dict.fromkeys(list(p.get("with", [])) + list(bag.get("_members") or [])):
-        if email == p["email"]:
+        if email == p["email"] or email in bag["members"]:
             continue
         uid = c.user_id(email)
         if uid:
-            c.call(p["email"], "POST", f"/api/projects/{out['id']}/members",
-                   {"userId": uid, "role": "Contributor"}, write=True, label="add_member", expect=(200, 201, 204, 403))
+            c.call(adder, "POST", f"/api/projects/{out['id']}/members",
+                   {"userId": uid, "role": "Contributor"}, write=True, label="add_member",
+                   expect=(200, 201, 204, 403))
+            bag["members"].add(email)
     return out["id"]
 
 
@@ -746,10 +751,14 @@ def act_create_task(c: Company, p: dict, bag: dict, rng: random.Random):
         "description": f"{TAG} simulated task",
         "tags": TAG,
     }
-    # the assignee must be a project member or every later step on this task is a 403
-    if uid and bag.get("project"):
+    # the assignee must be a project member or every later step on this task is a 403,
+    # and the same person must not be added twice in one run: the second add is a 409
+    # the app is right to send and the story never asked for.
+    members = bag.setdefault("members", set())
+    if uid and bag.get("project") and assignee_email not in members:
         c.call(p["email"], "POST", f"/api/projects/{bag['project']}/members",
                {"userId": uid, "role": "Contributor"}, write=True, label="add_member", soft=True)
+        members.add(assignee_email)
     out = c.call(p["email"], "POST", "/api/tasks", body, write=True, label="create_task")
     bag["task"] = out["id"]
     bag["task_owner"] = assignee_email
