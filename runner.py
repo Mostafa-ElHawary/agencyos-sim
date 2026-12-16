@@ -2408,7 +2408,10 @@ def connect_or_skip(c: "Company") -> bool:
         if not c.ready:
             c.connect()
         return True
-    except ModuleNotLicensed:
+    except ModuleNotLicensed as e:
+        # a company that cannot connect leaves no other trace in the log
+        print(f"module coverage skipped for {c.name}: module not licensed for this tenant "
+              f"({e.module}, plan {e.plan or 'unknown'})", flush=True)
         return False
 
 
