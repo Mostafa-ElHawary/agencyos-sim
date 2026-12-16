@@ -234,6 +234,7 @@ class Recorder:
             "requests": len(evs),
             "writes": sum(1 for e in evs if e.get("write")),
             "errors": sum(1 for e in evs if e.get("error")),
+            "expected": sum(1 for e in evs if e.get("expected_refusal")),
             "wall_seconds": round(time.time() - self.started, 1),
             "events": evs,
         }
@@ -380,6 +381,8 @@ class Api:
                 actor=actor or "", role=role or "", obj=obj or "", company=company or "",
                 agency_id=agency or "",
                 name=name or "", detail=detail or "", expected_refusal=expected_refusal)
+        if expected_refusal:
+            print(f"EXPECTED {status} {method} {template_path(path)} - {expected_refusal}", flush=True)
         if label:
             with self.lock:
                 RESP_HEADERS[label] = {k: v for k, v in hdrs.items()}
