@@ -1,0 +1,35 @@
+{
+  "run_id": "49800755212",
+  "run_number": "257",
+  "run_attempt": "1",
+  "workflow": "sim",
+  "job": "daily",
+  "event": "workflow_dispatch",
+  "mode": "report",
+  "ref": "sim/harness",
+  "sha": "b5750c5e991d1489d9f1d51eac013b342307f481",
+  "written_at": "2026-12-16T12:51:08.298450+00:00",
+  "files": [
+    "alert.json",
+    "alert.md",
+    "report.json",
+    "report.md"
+  ],
+  "alert_count": 14,
+  "alerts": [
+    "new error: GET /api/crm/client-portal/access | 503 |  (x1)",
+    "new error: GET /api/subscriptions/me | 503 |  (x1)",
+    "new error: GET /api/subscriptions/my-overview | 503 |  (x1)",
+    "new error: GET /api/subscriptions/my-usage | 503 |  (x1)",
+    "new error: GET /api/subscriptions/my-seats | 503 |  (x1)",
+    "new error: GET /api/subscriptions/plans | 503 |  (x1)",
+    "new error: GET /api/subscriptions/my-modules | 503 |  (x1)",
+    "new error: GET /api/identity/profile | 503 |  (x1)",
+    "new error: GET /api/identity/profile/settings | 503 |  (x1)",
+    "new error: GET /api/hr/employees | 503 |  (x1)",
+    "new error: GET /api/hr/settings | 503 |  (x1)",
+    "new error: GET /api/hr/leaves | 503 |  (x1)",
+    "new error: GET /api/hr/attendance | 503 |  (x1)",
+    "new error: PUT /api/tenant/agencies/{id}/team-members/{id}/permission-overrides | 503 |  (x1)"
+  ]
+}
