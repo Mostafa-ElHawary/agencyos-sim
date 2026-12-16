@@ -1655,19 +1655,49 @@ def _identity_line() -> str:
 
 
 def _client_read(c: "Company", who: str, cid: str, workspace: str = "") -> dict:
-    """One read of a single client, with the shape and the time of the answer kept."""
-    row = {"id": cid, "status": 0, "content_type": "", "title": "", "ms": 0}
+    """One read of a single client, with what was sent and what came back.
+
+    A status alone cannot tell a licence answer from a crash, so the row keeps the
+    method, the path, the headers that went out and the body that came back: a
+    finding built from this row can be checked instead of believed.
+    """
+    path = f"/api/crm/clients/{cid}"
+    row = {"id": cid, "status": 0, "content_type": "", "title": "", "ms": 0,
+           "method": "GET", "path": path, "agency_header": c.agency or "",
+           "workspace_header": workspace or "", "body": ""}
     t0 = time.perf_counter()
     try:
-        c.call(who, "GET", f"/api/crm/clients/{cid}", label="client_resolution",
-               workspace=workspace or None)
+        c.call(who, "GET", path, label="client_resolution", workspace=workspace or None)
         row["status"] = 200
     except SimError as e:
         row["status"] = e.status or _status_of(e)
         row["content_type"] = e.content_type
         row["title"] = e.code
+        row["body"] = (e.body or "")[:400]
     row["ms"] = int((time.perf_counter() - t0) * 1000)
     return row
+
+
+def _refused_evidence(row: dict) -> str:
+    """What the answer itself said, and nothing beyond it.
+
+    A status is not a cause: 402 is a licence answer, 500 is a crash, 404 is a miss.
+    This line names only what the response carries, so no report can turn a status
+    into a theory about which filter was active.
+    """
+    parts = [f"{row.get('method') or 'GET'} {row.get('path') or ''}",
+             f"answered {row.get('status')}",
+             f"X-Agency-Id {row.get('agency_header') or 'absent'}",
+             f"X-Workspace-Id {row.get('workspace_header') or 'absent'}"]
+    code = (row.get("title") or "").strip()
+    body = (row.get("body") or "").strip().replace("\n", " ")
+    if code:
+        parts.append(f"error code {code}")
+    elif body:
+        parts.append(f"body {body[:160]!r}")
+    else:
+        parts.append("no body in the answer")
+    return ", ".join(parts)
 
 
 def _list_ids(c: "Company", who: str) -> tuple[list[str], int]:
@@ -1724,8 +1754,8 @@ def episode_client_resolution(c: "Company", run_start: str) -> dict:
         return out
     ident = _identity_line()
     agree = disagree = unknown = 0
-    # an iteration only says something about determinism when the workspace filter
-    # was in play on at least one of the two calls: 0 clients or a 404 means it was
+    # an iteration only says something about determinism when at least one of the two
+    # calls refused the client: an empty list or a refused detail read
     filt_agree = filt_disagree = 0
     filtered_detail: list[str] = []
     for n, cid in enumerate(todo):
@@ -1750,20 +1780,18 @@ def episode_client_resolution(c: "Company", run_start: str) -> dict:
             filt_disagree += 1
             verdict_word = "DISAGREE"
         if filtered:
-            shape = (f"workspace filter active ({timed}), body "
-                     f"{last['content_type'] or 'no content-type'} "
-                     f"title {last['title'] or 'none'!r}")
+            shape = f"refused ({timed}): {_refused_evidence(last)}"
         else:
-            shape = ("workspace filter not active" if len(reads) == 1 else
-                     f"404 once ({timed}), then the filter was not active")
+            shape = ("read answered 200" if len(reads) == 1 else
+                     f"answered {reads[0]['status']} once ({timed}), then 200")
         if in_play:
             filtered_detail.append(
-                f"filtered iteration {n + 1} of {len(todo)} at "
+                f"refused iteration {n + 1} of {len(todo)} at "
                 f"{datetime.now(UTC).strftime('%H:%M:%S')}Z: client {cid} "
                 f"({'pinned' if cid in pinned else 'sampled'}), list count {count} "
                 f"({list_ms} ms), GET /api/crm/clients/{{id}} -> "
                 f"{[r['status'] for r in reads]} ({timed}), {verdict_word}, "
-                f"X-Agency-Id {c.agency}, list in play={count == 0}, detail in play={filtered}")
+                f"X-Agency-Id {c.agency}, list empty={count == 0}, detail refused={filtered}")
         out["expectations"].append({
             "endpoint": "GET /api/crm/clients/{id}",
             "want": 200, "got": last["status"],
@@ -1775,9 +1803,8 @@ def episode_client_resolution(c: "Company", run_start: str) -> dict:
                      + (f" | {ident}" if n == 0 and ident else "")),
         })
         if filtered:
-            note_finding(f"{c.name}: the client list serves {cid} and every read of "
-                         f"GET /api/crm/clients/{cid} answered {[r['status'] for r in reads]}, "
-                         f"so the workspace filter was active on an agency-wide row")
+            note_finding(f"{c.name}: the client list serves {cid} and the read of "
+                         f"GET /api/crm/clients/{cid} refused it: {_refused_evidence(last)}")
     # Is the row stamped with the agency's Main workspace id? With the header set the
     # filter takes its non-null branch, so a 200 means the row carries that id. After
     # the CRM_BackfillWorkspaceMain migration this reads 200 where it used to 404,
@@ -1794,17 +1821,17 @@ def episode_client_resolution(c: "Company", run_start: str) -> dict:
         out["summary"].append(
             f"workspace stamp: {todo[0][:8]} reads {probe['status']} in {probe['ms']} ms with "
             f"X-Workspace-Id {ws_id} "
-            + ("(the row carries that id)" if probe["status"] == 200 else
-               "(the row does not carry that id, so an active workspace hides it)"))
+            + ("(the row answers 200 with that id set)" if probe["status"] == 200 else
+               f"(the row answered {probe['status']} with that id set)"))
     total = agree + disagree
     in_play = filt_agree + filt_disagree
     out["summary"].append(
-        f"determinism: {total} iterations, {in_play} with the workspace filter in play "
-        f"({filt_agree} agreed, {filt_disagree} disagreed), {total - in_play} with nothing "
-        f"filtered"
+        f"determinism: {total} iterations, {in_play} where the detail read refused the client "
+        f"({filt_agree} agreed, {filt_disagree} disagreed), {total - in_play} where every read "
+        f"answered 200"
         + (f", {unknown} with no list answer" if unknown else "")
         + ("" if in_play else
-           " - no filtered request in this run, so the agreement says nothing about determinism"))
+           " - no refused detail read in this run, so the agreement says nothing about determinism"))
     out["summary"].extend(filtered_detail)
     for line in filtered_detail:
         with REC.lock:
