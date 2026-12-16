@@ -234,6 +234,7 @@ class Recorder:
             "requests": len(evs),
             "writes": sum(1 for e in evs if e.get("write")),
             "errors": sum(1 for e in evs if e.get("error")),
+            "expected": sum(1 for e in evs if e.get("expected_refusal")),
             "wall_seconds": round(time.time() - self.started, 1),
             "events": evs,
         }
@@ -302,7 +303,7 @@ class Api:
         self.lock = threading.Lock()
 
     def request(self, method: str, path: str, *, token=None, agency=None, workspace=None,
-                payload=None, label=None, write=False, cold=False, soft=False,
+                payload=None, label=None, write=False, cold=False, soft=False, expect=None,
                 actor=None, role=None, obj=None, name=None, detail=None,
                 company=None, timeout=None):
         url = self.base + path
@@ -349,6 +350,12 @@ class Api:
         if soft and err and status < 500:
             err = None
             code = "soft:" + code
+        # the project creator is already a member, so a repeat run that adds them
+        # again gets a 409 the API is right to send and the story expects. It says
+        # nothing about the product, so it is not counted as an error.
+        if label == "add_member" and status == 409:
+            err = None
+            code = "expected: already a member"
         expected_refusal = ""
         if status == 403 and any(path.startswith(p) for p in PORTAL_SCOPES):
             since = PORTAL_DISABLED.get(company or "") or 0.0
@@ -364,12 +371,18 @@ class Api:
             expected_refusal = "expected: tenant isolation held, the probe asked with another agency's id"
         if status < 400 and (label or "") in ("disable_access", "restore_access"):
             PORTAL_DISABLED[company or ""] = time.time() if label == "disable_access" else 0.0
+        wanted = () if expect is None else (expect if isinstance(expect, (tuple, list, set)) else (expect,))
+        asked_for = bool(wanted) and status in wanted
+        if asked_for and not expected_refusal:
+            expected_refusal = "expected: the story asked for this status"
         REC.add(endpoint=f"{method} {template_path(path)}", status=status, ms=ms,
-                error=err, error_code=code, write=write, cold=cold,
+                error=None if (asked_for or expected_refusal) else err, error_code=code, write=write, cold=cold,
                 label=label or "", response=scrub(body) if err else "",
                 actor=actor or "", role=role or "", obj=obj or "", company=company or "",
                 agency_id=agency or "",
                 name=name or "", detail=detail or "", expected_refusal=expected_refusal)
+        if expected_refusal:
+            print(f"EXPECTED {status} {method} {template_path(path)} - {expected_refusal}", flush=True)
         if label:
             with self.lock:
                 RESP_HEADERS[label] = {k: v for k, v in hdrs.items()}
@@ -528,11 +541,11 @@ class Company:
                 return p["name"]
         return ""
 
-    def call(self, email: str, method: str, path: str, payload=None, *, write=False, label=None, soft=False,
+    def call(self, email: str, method: str, path: str, payload=None, *, write=False, label=None, soft=False, expect=None,
              obj=None, detail=None, workspace=None, timeout=None):
         return self.api.request(method, path, token=self.token(email),
                                 agency=self.agency, workspace=workspace, payload=payload,
-                                write=write, label=label, soft=soft,
+                                write=write, label=label, soft=soft, expect=expect,
                                 actor=email, role=self.role_of(email), obj=obj or _obj_from(payload),
                                 name=self.name_of(email), detail=detail, company=self.name, timeout=timeout)
 
@@ -706,15 +719,20 @@ def act_create_project(c: Company, p: dict, bag: dict, rng: random.Random):
     bag["project"] = out["id"]
     bag["client"] = client_id
     # the people who will work on it must be project members before tasks are
-    # assigned; the API already made the creator a member, so adding them again
-    # is a 409 that says nothing about the product
+    # assigned. The API makes the creator a member already, and adding a member
+    # needs projects.update, so the add runs as a persona that holds it rather
+    # than as whoever happened to create the project.
+    bag["members"] = {p["email"]}
+    adder = _actor_for(c, ("projects.update",)) or p["email"]
     for email in dict.fromkeys(list(p.get("with", [])) + list(bag.get("_members") or [])):
-        if email == p["email"]:
+        if email == p["email"] or email in bag["members"]:
             continue
         uid = c.user_id(email)
         if uid:
-            c.call(p["email"], "POST", f"/api/projects/{out['id']}/members",
-                   {"userId": uid, "role": "Contributor"}, write=True, label="add_member")
+            c.call(adder, "POST", f"/api/projects/{out['id']}/members",
+                   {"userId": uid, "role": "Contributor"}, write=True, label="add_member",
+                  )
+            bag["members"].add(email)
     return out["id"]
 
 
@@ -733,10 +751,14 @@ def act_create_task(c: Company, p: dict, bag: dict, rng: random.Random):
         "description": f"{TAG} simulated task",
         "tags": TAG,
     }
-    # the assignee must be a project member or every later step on this task is a 403
-    if uid and bag.get("project"):
+    # the assignee must be a project member or every later step on this task is a 403,
+    # and the same person must not be added twice in one run: the second add is a 409
+    # the app is right to send and the story never asked for.
+    members = bag.setdefault("members", set())
+    if uid and bag.get("project") and assignee_email not in members:
         c.call(p["email"], "POST", f"/api/projects/{bag['project']}/members",
                {"userId": uid, "role": "Contributor"}, write=True, label="add_member", soft=True)
+        members.add(assignee_email)
     out = c.call(p["email"], "POST", "/api/tasks", body, write=True, label="create_task")
     bag["task"] = out["id"]
     bag["task_owner"] = assignee_email
@@ -1414,7 +1436,7 @@ def _try(c: "Company", who: str, method: str, path: str, out: dict, *,
          note: str = ""):
     """One call with its expectation attached. Never raises."""
     try:
-        body = c.call(who, method, path, payload, write=write, label=label)
+        body = c.call(who, method, path, payload, write=write, label=label, expect=want)
         got, err = 200, ""
     except SimError as e:
         body, got, err = None, _status_of(e), str(e)[:200]
@@ -1655,19 +1677,49 @@ def _identity_line() -> str:
 
 
 def _client_read(c: "Company", who: str, cid: str, workspace: str = "") -> dict:
-    """One read of a single client, with the shape and the time of the answer kept."""
-    row = {"id": cid, "status": 0, "content_type": "", "title": "", "ms": 0}
+    """One read of a single client, with what was sent and what came back.
+
+    A status alone cannot tell a licence answer from a crash, so the row keeps the
+    method, the path, the headers that went out and the body that came back: a
+    finding built from this row can be checked instead of believed.
+    """
+    path = f"/api/crm/clients/{cid}"
+    row = {"id": cid, "status": 0, "content_type": "", "title": "", "ms": 0,
+           "method": "GET", "path": path, "agency_header": c.agency or "",
+           "workspace_header": workspace or "", "body": ""}
     t0 = time.perf_counter()
     try:
-        c.call(who, "GET", f"/api/crm/clients/{cid}", label="client_resolution",
-               workspace=workspace or None)
+        c.call(who, "GET", path, label="client_resolution", workspace=workspace or None)
         row["status"] = 200
     except SimError as e:
         row["status"] = e.status or _status_of(e)
         row["content_type"] = e.content_type
         row["title"] = e.code
+        row["body"] = (e.body or "")[:400]
     row["ms"] = int((time.perf_counter() - t0) * 1000)
     return row
+
+
+def _refused_evidence(row: dict) -> str:
+    """What the answer itself said, and nothing beyond it.
+
+    A status is not a cause: 402 is a licence answer, 500 is a crash, 404 is a miss.
+    This line names only what the response carries, so no report can turn a status
+    into a theory about which filter was active.
+    """
+    parts = [f"{row.get('method') or 'GET'} {row.get('path') or ''}",
+             f"answered {row.get('status')}",
+             f"X-Agency-Id {row.get('agency_header') or 'absent'}",
+             f"X-Workspace-Id {row.get('workspace_header') or 'absent'}"]
+    code = (row.get("title") or "").strip()
+    body = (row.get("body") or "").strip().replace("\n", " ")
+    if code:
+        parts.append(f"error code {code}")
+    elif body:
+        parts.append(f"body {body[:160]!r}")
+    else:
+        parts.append("no body in the answer")
+    return ", ".join(parts)
 
 
 def _list_ids(c: "Company", who: str) -> tuple[list[str], int]:
@@ -1724,8 +1776,8 @@ def episode_client_resolution(c: "Company", run_start: str) -> dict:
         return out
     ident = _identity_line()
     agree = disagree = unknown = 0
-    # an iteration only says something about determinism when the workspace filter
-    # was in play on at least one of the two calls: 0 clients or a 404 means it was
+    # an iteration only says something about determinism when at least one of the two
+    # calls refused the client: an empty list or a refused detail read
     filt_agree = filt_disagree = 0
     filtered_detail: list[str] = []
     for n, cid in enumerate(todo):
@@ -1750,20 +1802,18 @@ def episode_client_resolution(c: "Company", run_start: str) -> dict:
             filt_disagree += 1
             verdict_word = "DISAGREE"
         if filtered:
-            shape = (f"workspace filter active ({timed}), body "
-                     f"{last['content_type'] or 'no content-type'} "
-                     f"title {last['title'] or 'none'!r}")
+            shape = f"refused ({timed}): {_refused_evidence(last)}"
         else:
-            shape = ("workspace filter not active" if len(reads) == 1 else
-                     f"404 once ({timed}), then the filter was not active")
+            shape = ("read answered 200" if len(reads) == 1 else
+                     f"answered {reads[0]['status']} once ({timed}), then 200")
         if in_play:
             filtered_detail.append(
-                f"filtered iteration {n + 1} of {len(todo)} at "
+                f"refused iteration {n + 1} of {len(todo)} at "
                 f"{datetime.now(UTC).strftime('%H:%M:%S')}Z: client {cid} "
                 f"({'pinned' if cid in pinned else 'sampled'}), list count {count} "
                 f"({list_ms} ms), GET /api/crm/clients/{{id}} -> "
                 f"{[r['status'] for r in reads]} ({timed}), {verdict_word}, "
-                f"X-Agency-Id {c.agency}, list in play={count == 0}, detail in play={filtered}")
+                f"X-Agency-Id {c.agency}, list empty={count == 0}, detail refused={filtered}")
         out["expectations"].append({
             "endpoint": "GET /api/crm/clients/{id}",
             "want": 200, "got": last["status"],
@@ -1775,9 +1825,8 @@ def episode_client_resolution(c: "Company", run_start: str) -> dict:
                      + (f" | {ident}" if n == 0 and ident else "")),
         })
         if filtered:
-            note_finding(f"{c.name}: the client list serves {cid} and every read of "
-                         f"GET /api/crm/clients/{cid} answered {[r['status'] for r in reads]}, "
-                         f"so the workspace filter was active on an agency-wide row")
+            note_finding(f"{c.name}: the client list serves {cid} and the read of "
+                         f"GET /api/crm/clients/{cid} refused it: {_refused_evidence(last)}")
     # Is the row stamped with the agency's Main workspace id? With the header set the
     # filter takes its non-null branch, so a 200 means the row carries that id. After
     # the CRM_BackfillWorkspaceMain migration this reads 200 where it used to 404,
@@ -1794,17 +1843,17 @@ def episode_client_resolution(c: "Company", run_start: str) -> dict:
         out["summary"].append(
             f"workspace stamp: {todo[0][:8]} reads {probe['status']} in {probe['ms']} ms with "
             f"X-Workspace-Id {ws_id} "
-            + ("(the row carries that id)" if probe["status"] == 200 else
-               "(the row does not carry that id, so an active workspace hides it)"))
+            + ("(the row answers 200 with that id set)" if probe["status"] == 200 else
+               f"(the row answered {probe['status']} with that id set)"))
     total = agree + disagree
     in_play = filt_agree + filt_disagree
     out["summary"].append(
-        f"determinism: {total} iterations, {in_play} with the workspace filter in play "
-        f"({filt_agree} agreed, {filt_disagree} disagreed), {total - in_play} with nothing "
-        f"filtered"
+        f"determinism: {total} iterations, {in_play} where the detail read refused the client "
+        f"({filt_agree} agreed, {filt_disagree} disagreed), {total - in_play} where every read "
+        f"answered 200"
         + (f", {unknown} with no list answer" if unknown else "")
         + ("" if in_play else
-           " - no filtered request in this run, so the agreement says nothing about determinism"))
+           " - no refused detail read in this run, so the agreement says nothing about determinism"))
     out["summary"].extend(filtered_detail)
     for line in filtered_detail:
         with REC.lock:
@@ -2036,7 +2085,7 @@ def warmup(api: Api) -> dict:
     t0 = time.perf_counter()
     status = 0
     try:
-        with urllib.request.urlopen(api.base + "/api/public/approvals/ping", timeout=api.timeout) as r:
+        with urllib.request.urlopen(api.base + "/api/public/platform-info", timeout=api.timeout) as r:
             status = r.status
     except urllib.error.HTTPError as e:
         status = e.code
@@ -3121,7 +3170,7 @@ def story_signup(api: Api, c: Company, rng: random.Random) -> dict:
     return out
 
 
-def _probe_call(c: Company, email: str, method: str, path: str, payload=None, label: str = "probe"):
+def _probe_call(c: Company, email: str, method: str, path: str, payload=None, label: str = "probe", expect=None):
     """Did this persona get through? (True, detail) or (False, refusal text).
 
     Judged on the HTTP status alone: a 2xx means the call went through, any
@@ -3129,7 +3178,7 @@ def _probe_call(c: Company, email: str, method: str, path: str, payload=None, la
     because it returns the error body as if the call had succeeded.
     """
     try:
-        c.call(email, method, path, payload, write=(method != "GET"), label=label)
+        c.call(email, method, path, payload, write=(method != "GET"), label=label, expect=expect)
         return True, "call succeeded"
     except SimError as e:
         msg = str(e)
@@ -3147,7 +3196,7 @@ def assert_revoked(c: Company, email: str, key: str, checks: list) -> list:
     """
     out = []
     for method, path, payload, what in checks:
-        allowed, detail = _probe_call(c, email, method, path, payload, label="after_revocation")
+        allowed, detail = _probe_call(c, email, method, path, payload, label="after_revocation", expect=403)
         out.append({"check": what, "stillAllowed": allowed, "detail": detail})
         if allowed:
             note_finding(
@@ -3189,7 +3238,7 @@ def story_permission_revocation(c: Company, rng: random.Random, key: str | None 
         out["blocked"].append(f"the app returned no user id for {target}")
         return out
     override = f"/api/tenant/agencies/{c.agency}/team-members/{uid}/permission-overrides"
-    before, detail = _probe_call(c, target, "GET", path, label="before_grant")
+    before, detail = _probe_call(c, target, "GET", path, label="before_grant", expect=403)
     out["steps"].append({"step": "before grant", "who": c.name_of(target) or c.role_of(target),
                          "allowed": before, "detail": detail})
     if before:

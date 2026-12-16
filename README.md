@@ -267,3 +267,14 @@ reports/<YYYY-MM-DD>/<run-id>/
 `scripts/publish_report.py` collects the files, and `scripts/commit_reports.sh`
 commits them as `sim-bot`. Every run gets its own commit, so the repository
 grows by one commit per hourly soak plus the daily rollup.
+
+## Reading the site logs
+
+The MonsterASP panel shows two logs that run on two different clocks, and mixing them up costs an hour of confusion:
+
+- Access logs (W3C): timestamps are UTC.
+- Event logs: timestamps are the server local time, which is UTC+1 in winter.
+
+So the same incident appears an hour apart in the two pages: an event logged at 13:28 in the event log is 12:28 in the access log. Check a row N-minutes-ago label against the current time when you are not sure which clock a page is on.
+
+The access log keeps only the newest 5,000 records for the day and runs about an hour behind real time, so a window older than that is already gone. Read it in the hour after a run, not the day after.
