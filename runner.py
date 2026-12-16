@@ -2073,7 +2073,7 @@ def warmup(api: Api) -> dict:
     t0 = time.perf_counter()
     status = 0
     try:
-        with urllib.request.urlopen(api.base + "/api/public/approvals/ping", timeout=api.timeout) as r:
+        with urllib.request.urlopen(api.base + "/api/public/platform-info", timeout=api.timeout) as r:
             status = r.status
     except urllib.error.HTTPError as e:
         status = e.code
