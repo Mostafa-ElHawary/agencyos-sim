@@ -2527,6 +2527,11 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
                                "skipped": [f"harness error: {type(e).__name__}: {e}"]})
     mark_gated(module_out)
     info["modules"] = module_out
+    for ep in module_out:
+        why = "; ".join(ep.get("skipped") or [])
+        print(f"module {ep.get('module')} @ {ep.get('company')}: "
+              f"{len(ep.get('expectations') or [])} expectations"
+              + (f" | skipped: {why}" if why else ""), flush=True)
     # hold back the budget the late module episodes need: the burst would
     # otherwise spend every last request before they run
     # a profile episode can overshoot the cap by a whole episode's worth of
@@ -2575,6 +2580,11 @@ def mode_live(api: Api, companies: list[Company], args) -> dict:
                                "expectations": [], "skipped": [
                                    f"harness error: {type(e).__name__}: {e}"]})
     info["modules"] = module_out
+    for ep in module_out:
+        why = "; ".join(ep.get("skipped") or [])
+        print(f"module {ep.get('module')} @ {ep.get('company')}: "
+              f"{len(ep.get('expectations') or [])} expectations"
+              + (f" | skipped: {why}" if why else ""), flush=True)
     info["episodes"] = i
     if not getattr(args, "no_stories", False):
         info["story"] = run_story_set(api, companies, moment.hour, args)
