@@ -372,7 +372,8 @@ class Api:
         if status < 400 and (label or "") in ("disable_access", "restore_access"):
             PORTAL_DISABLED[company or ""] = time.time() if label == "disable_access" else 0.0
         wanted = () if expect is None else (expect if isinstance(expect, (tuple, list, set)) else (expect,))
-        asked_for = bool(wanted) and status in wanted
+        # only a response that would otherwise count as an error can be expected
+        asked_for = bool(wanted) and status in wanted and status >= 400
         if asked_for and not expected_refusal:
             expected_refusal = "expected: the story asked for this status"
         REC.add(endpoint=f"{method} {template_path(path)}", status=status, ms=ms,
@@ -381,8 +382,7 @@ class Api:
                 actor=actor or "", role=role or "", obj=obj or "", company=company or "",
                 agency_id=agency or "",
                 name=name or "", detail=detail or "", expected_refusal=expected_refusal)
-        if expected_refusal:
-            print(f"EXPECTED {status} {method} {template_path(path)} - {expected_refusal}", flush=True)
+        # no per-response console line: the closing summary carries the count
         if label:
             with self.lock:
                 RESP_HEADERS[label] = {k: v for k, v in hdrs.items()}
@@ -5567,6 +5567,18 @@ def main(argv: list[str]) -> int:
 
     if args.out:
         Path(args.out).write_text(json.dumps(info, indent=2), encoding="utf-8")
+    summary = dict(info["summary"])
+    summary.pop("events", None)
+    # the closing numbers belong in the step summary too: the console log can be
+    # long enough that the page will not render its last lines.
+    step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if step_summary:
+        try:
+            with open(step_summary, "a", encoding="utf-8") as fh:
+                fh.write("### Run summary\n\n```json\n" + json.dumps(summary) + "\n```\n")
+        except OSError:
+            pass
+    print(f"expected responses: {summary.get('expected', 0)}")
     print(json.dumps(info["summary"]))
     if args.mode == "matrix":
         print(info.get("matrix_report", ""))
