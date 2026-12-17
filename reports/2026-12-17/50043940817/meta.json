@@ -1,0 +1,27 @@
+{
+  "run_id": "50043940817",
+  "run_number": "288",
+  "run_attempt": "1",
+  "workflow": "sim",
+  "job": "daily",
+  "event": "schedule",
+  "mode": "report",
+  "ref": "main",
+  "sha": "49585b422908449ec236b9288e69170920860023",
+  "written_at": "2026-12-17T11:38:07.970850+00:00",
+  "files": [
+    "alert.json",
+    "alert.md",
+    "report.json",
+    "report.md"
+  ],
+  "alert_count": 6,
+  "alerts": [
+    "p95 doubled: POST /api/tenant/agencies/{id}/invitations/team-member 695ms -> 1695ms (x2.44)",
+    "new error: POST /api/ai/chat | 503 |  (x2)",
+    "new error: POST /api/ai/chat | 500 |  (x1)",
+    "new error: GET /api/identity/profile | 500 | Internal Server Error (x3)",
+    "new error: GET /api/identity/context | 503 |  (x1)",
+    "new error: GET /api/crm/clients | 503 |  (x1)"
+  ]
+}
