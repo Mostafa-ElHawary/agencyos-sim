@@ -1,0 +1,26 @@
+{
+  "run_id": "49972571725",
+  "run_number": "280",
+  "run_attempt": "1",
+  "workflow": "sim",
+  "job": "daily",
+  "event": "workflow_dispatch",
+  "mode": "report",
+  "ref": "main",
+  "sha": "49585b422908449ec236b9288e69170920860023",
+  "written_at": "2026-12-17T04:03:35.337386+00:00",
+  "files": [
+    "alert.json",
+    "alert.md",
+    "report.json",
+    "report.md"
+  ],
+  "alert_count": 5,
+  "alerts": [
+    "new error: POST /api/ai/chat | 503 |  (x2)",
+    "new error: POST /api/ai/chat | 500 |  (x1)",
+    "new error: GET /api/identity/profile | 500 | Internal Server Error (x3)",
+    "new error: GET /api/identity/context | 503 |  (x1)",
+    "new error: GET /api/crm/clients | 503 |  (x1)"
+  ]
+}
