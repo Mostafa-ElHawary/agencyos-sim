@@ -1,0 +1,22 @@
+{
+  "run_id": "50221771817",
+  "run_number": "307",
+  "run_attempt": "1",
+  "workflow": "sim",
+  "job": "daily",
+  "event": "workflow_dispatch",
+  "mode": "report",
+  "ref": "main",
+  "sha": "49585b422908449ec236b9288e69170920860023",
+  "written_at": "2026-12-18T04:04:10.575202+00:00",
+  "files": [
+    "alert.json",
+    "alert.md",
+    "report.json",
+    "report.md"
+  ],
+  "alert_count": 1,
+  "alerts": [
+    "new error: POST /api/crm/client-portal/approvals | 404 | CLIENT_NOT_FOUND (x1)"
+  ]
+}
