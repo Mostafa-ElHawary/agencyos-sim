@@ -1,0 +1,18 @@
+{
+  "run_id": "50441494741",
+  "run_number": "335",
+  "run_attempt": "1",
+  "workflow": "sim",
+  "job": "daily",
+  "event": "workflow_dispatch",
+  "mode": "report",
+  "ref": "sim/harness-top-endpoints",
+  "sha": "15a48de1ac9abcce44837cf033422be4bc5c84c8",
+  "written_at": "2026-12-19T04:08:25.550804+00:00",
+  "files": [
+    "report.json",
+    "report.md"
+  ],
+  "alert_count": 0,
+  "alerts": []
+}
