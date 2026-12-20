@@ -4300,6 +4300,39 @@ def stats_for(events: list[dict]) -> dict:
     return out
 
 
+def run_endpoint_lines(events: list[dict], info: dict, top: int = 5) -> list[str]:
+    """The slowest endpoints of this run, by p95, printed into the step log.
+
+    The per-run tables used to live only in the artifact, so a long wall could not
+    be read from the run itself. Warm requests only, the same rule the report uses,
+    so a p50/p95 here means what it means there. A provider-dependent endpoint is
+    printed too but marked, because its latency is the provider's, not the site's.
+    """
+    stats = stats_for(events)
+    rows = sorted(stats.items(), key=lambda kv: kv[1]["p95"], reverse=True)
+    warm = [e for e in events if e.get("ms") and not e.get("cold") and e.get("status")]
+    cold = [e for e in events if e.get("cold")]
+    out = [f"slowest endpoints this run (warm, p95 desc, top {min(top, len(rows))} of {len(rows)}):"]
+    if not rows:
+        out.append("  (no endpoint carried a response this run)")
+    for ep, st in rows[:top]:
+        note = "  [provider-dependent, not a site regression]" if ep in PROVIDER_DEPENDENT else ""
+        out.append(f"  {ep}  n={st['n']}  err={st['errors']}  p50={st['p50']}ms  "
+                   f"p95={st['p95']}ms  p99={st['p99']}ms  max={st['max']}ms{note}")
+    if cold:
+        out.append(f"cold-flagged: {len(cold)} request(s), {sum(e['ms'] for e in cold)}ms total "
+                   f"(left out of the numbers above)")
+    warmup = info.get("warmup_ms")
+    if warmup is not None:
+        out.append(f"warmup (first request of the run): {warmup}ms"
+                   + ("  cold start" if info.get("cold_start") else ""))
+    if warm:
+        total = sum(e["ms"] for e in warm)
+        out.append(f"warm request time: {total}ms over {len(warm)} request(s), "
+                   f"mean {round(total / len(warm))}ms")
+    return out
+
+
 def story_lines(entries: list) -> list[str]:
     """One plain line per step for the stories these runs carried out.
 
@@ -5582,15 +5615,19 @@ def main(argv: list[str]) -> int:
         Path(args.out).write_text(json.dumps(info, indent=2), encoding="utf-8")
     summary = dict(info["summary"])
     summary.pop("events", None)
+    run_lines = run_endpoint_lines(info.get("events") or [], info)
     # the closing numbers belong in the step summary too: the console log can be
     # long enough that the page will not render its last lines.
     step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if step_summary:
         try:
             with open(step_summary, "a", encoding="utf-8") as fh:
+                fh.write("```\n" + "\n".join(run_lines) + "\n```\n\n")
                 fh.write("### Run summary\n\n```json\n" + json.dumps(summary) + "\n```\n")
         except OSError:
             pass
+    for line in run_lines:
+        print(line)
     print(f"expected responses: {summary.get('expected', 0)}")
     print(json.dumps(info["summary"]))
     if args.mode == "matrix":
