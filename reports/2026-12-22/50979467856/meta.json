@@ -1,0 +1,22 @@
+{
+  "run_id": "50979467856",
+  "run_number": "416",
+  "run_attempt": "1",
+  "workflow": "sim",
+  "job": "daily",
+  "event": "workflow_dispatch",
+  "mode": "report",
+  "ref": "main",
+  "sha": "051b6b6df837775ef0b9160699221af5c212d1bf",
+  "written_at": "2026-12-22T05:16:54.263351+00:00",
+  "files": [
+    "alert.json",
+    "alert.md",
+    "report.json",
+    "report.md"
+  ],
+  "alert_count": 1,
+  "alerts": [
+    "new error: POST /api/timetracking/entries | 503 |  (x2)"
+  ]
+}
