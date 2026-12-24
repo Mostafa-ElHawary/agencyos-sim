@@ -847,7 +847,10 @@ def act_log_time(c: Company, p: dict, bag: dict, rng: random.Random):
         "taskId": tid,
         "projectId": bag.get("project"),
     }
-    return c.call(owner, "POST", "/api/timetracking/entries", body, write=True, label="log_time",
+    # Logging past the 24 h/day cap is a 400 the app is right to send, and
+    # docs/soak-handover.md already lists it as expected: the harness is the one
+    # at fault, not the product, so it must not be counted as an error.
+    return c.call(owner, "POST", "/api/timetracking/entries", body, write=True, label="log_time", expect=(400,),
                   obj=_task_title.get(c.name, {}).get(tid, ""))
 
 
