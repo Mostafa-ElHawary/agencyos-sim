@@ -1,0 +1,26 @@
+{
+  "run_id": "51584077175",
+  "run_number": "483",
+  "run_attempt": "1",
+  "workflow": "sim",
+  "job": "daily",
+  "event": "schedule",
+  "mode": "report",
+  "ref": "main",
+  "sha": "051b6b6df837775ef0b9160699221af5c212d1bf",
+  "written_at": "2026-12-24T12:22:41.230620+00:00",
+  "files": [
+    "alert.json",
+    "alert.md",
+    "report.json",
+    "report.md"
+  ],
+  "alert_count": 5,
+  "alerts": [
+    "p95 doubled: POST /api/content/{id}/submit-review 605ms -> 2549ms (x4.21)",
+    "new error: GET /api/hr/employees | 503 |  (x1)",
+    "new error: GET /api/hr/settings | 503 |  (x1)",
+    "new error: GET /api/hr/leaves | 503 |  (x1)",
+    "new error: GET /api/hr/attendance | 503 |  (x1)"
+  ]
+}
