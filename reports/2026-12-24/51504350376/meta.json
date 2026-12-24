@@ -1,0 +1,28 @@
+{
+  "run_id": "51504350376",
+  "run_number": "473",
+  "run_attempt": "1",
+  "workflow": "sim",
+  "job": "daily",
+  "event": "workflow_dispatch",
+  "mode": "report",
+  "ref": "main",
+  "sha": "051b6b6df837775ef0b9160699221af5c212d1bf",
+  "written_at": "2026-12-24T03:54:14.785484+00:00",
+  "files": [
+    "alert.json",
+    "alert.md",
+    "report.json",
+    "report.md"
+  ],
+  "alert_count": 7,
+  "alerts": [
+    "new error: GET /api/projects | 503 |  (x2)",
+    "new error: POST /api/content | 503 |  (x1)",
+    "new error: POST /api/finance/invoices | 503 |  (x1)",
+    "new error: GET /api/hr/employees | 503 |  (x1)",
+    "new error: GET /api/hr/settings | 503 |  (x1)",
+    "new error: GET /api/hr/leaves | 503 |  (x1)",
+    "new error: GET /api/hr/attendance | 503 |  (x1)"
+  ]
+}
