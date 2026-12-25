@@ -1,0 +1,35 @@
+{
+  "run_id": "51730839745",
+  "run_number": "501",
+  "run_attempt": "1",
+  "workflow": "sim",
+  "job": "daily",
+  "event": "workflow_dispatch",
+  "mode": "report",
+  "ref": "main",
+  "sha": "051b6b6df837775ef0b9160699221af5c212d1bf",
+  "written_at": "2026-12-25T05:18:53.337480+00:00",
+  "files": [
+    "alert.json",
+    "alert.md",
+    "report.json",
+    "report.md"
+  ],
+  "alert_count": 14,
+  "alerts": [
+    "new error: GET /api/subscriptions/my-seats | 503 |  (x1)",
+    "new error: GET /api/subscriptions/plans | 503 |  (x1)",
+    "new error: GET /api/subscriptions/my-modules | 503 |  (x1)",
+    "new error: GET /api/identity/profile | 503 |  (x1)",
+    "new error: GET /api/identity/profile/settings | 503 |  (x1)",
+    "new error: POST /api/campaigns | 500 | Internal Server Error (x1)",
+    "new error: GET /api/notifications | 401 |  (x1)",
+    "new error: GET /api/notifications/unread-count | 401 |  (x1)",
+    "new error: GET /api/identity/profile | 401 |  (x1)",
+    "new error: POST /api/crm/client-portal/access/{id}/enable | 401 |  (x2)",
+    "new error: PUT /api/crm/client-portal/access/{id}/permissions | 401 |  (x3)",
+    "new error: POST /api/crm/client-portal/approvals | 401 |  (x1)",
+    "new error: POST /api/crm/client-portal/requests/{id}/comments | 401 |  (x1)",
+    "new error: POST /api/crm/client-portal/access/{id}/disable | 401 |  (x1)"
+  ]
+}
