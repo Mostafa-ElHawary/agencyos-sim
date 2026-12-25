@@ -251,6 +251,7 @@ class Recorder:
             "writes": sum(1 for e in evs if e.get("write")),
             "errors": sum(1 for e in evs if e.get("error")),
             "expected": sum(1 for e in evs if e.get("expected_refusal")),
+            "recovered": sum(1 for e in evs if e.get("recovered")),
             "wall_seconds": round(time.time() - self.started, 1),
             "events": evs,
         }
