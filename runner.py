@@ -227,6 +227,22 @@ class Recorder:
         with self.lock:
             return len(self.events) < self.max_requests
 
+    def mark_recovered(self, endpoint: str, note: str) -> None:
+        """The last attempt at this endpoint failed on a dead session and the call
+        succeeded after signing in again. Keep the row as a trace, drop the error so
+        it is not reported as a product failure, and stop counting it as a write:
+        a 401 wrote nothing."""
+        with self.lock:
+            for ev in reversed(self.events):
+                if ev.get("endpoint") == endpoint and ev.get("error"):
+                    ev["error"] = None
+                    ev["error_code"] = note
+                    ev["recovered"] = True
+                    if ev.get("write"):
+                        ev["write"] = False
+                        self.writes = max(0, self.writes - 1)
+                    return
+
     def summary(self) -> dict:
         with self.lock:
             evs = list(self.events)
@@ -512,8 +528,7 @@ class Company:
     def perms_of(self, email: str) -> set[str]:
         """The permissions the app actually grants this persona."""
         if email not in self._perms:
-            ctx = self.api.request("GET", "/api/identity/context",
-                                   token=self.token(email), label="context") or {}
+            ctx = self.call(email, "GET", "/api/identity/context", label="context") or {}
             self._perms[email] = set(ctx.get("permissions") or [])
         return self._perms[email]
 
@@ -543,11 +558,27 @@ class Company:
 
     def call(self, email: str, method: str, path: str, payload=None, *, write=False, label=None, soft=False, expect=None,
              obj=None, detail=None, workspace=None, timeout=None):
-        return self.api.request(method, path, token=self.token(email),
-                                agency=self.agency, workspace=workspace, payload=payload,
-                                write=write, label=label, soft=soft, expect=expect,
-                                actor=email, role=self.role_of(email), obj=obj or _obj_from(payload),
-                                name=self.name_of(email), detail=detail, company=self.name, timeout=timeout)
+        def _send():
+            return self.api.request(method, path, token=self.token(email),
+                                    agency=self.agency, workspace=workspace, payload=payload,
+                                    write=write, label=label, soft=soft, expect=expect,
+                                    actor=email, role=self.role_of(email), obj=obj or _obj_from(payload),
+                                    name=self.name_of(email), detail=detail, company=self.name, timeout=timeout)
+        try:
+            return _send()
+        except SimError as e:
+            # 401 is not a refusal, it is a session that no longer exists: the app was
+            # restarted by a deploy, or the session was cut. A cached token then turns
+            # every later call in the story into a 401 and the report reads the wall as
+            # permission failures (2026-12-24 18:48Z did exactly that). Sign in again and
+            # repeat the call once, the way a person would.
+            wanted = () if expect is None else (expect if isinstance(expect, (tuple, list, set)) else (expect,))
+            if getattr(e, "status", None) != 401 or 401 in wanted:
+                raise          # not a dead session, or the story asked for a 401
+            self.drop_token(email)
+            out = _send()
+            REC.mark_recovered(f"{method} {template_path(path)}", "recovered: signed in again after 401")
+            return out
 
     def refresh_members(self) -> None:
         """Every person in the workspace, not just the first page.
