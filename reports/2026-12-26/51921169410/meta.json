@@ -1,0 +1,18 @@
+{
+  "run_id": "51921169410",
+  "run_number": "509",
+  "run_attempt": "1",
+  "workflow": "sim",
+  "job": "daily",
+  "event": "workflow_dispatch",
+  "mode": "report",
+  "ref": "main",
+  "sha": "051b6b6df837775ef0b9160699221af5c212d1bf",
+  "written_at": "2026-12-26T08:22:13.136967+00:00",
+  "files": [
+    "report.json",
+    "report.md"
+  ],
+  "alert_count": 0,
+  "alerts": []
+}
