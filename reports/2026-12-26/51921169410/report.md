@@ -168,3 +168,7 @@ Provider-dependent (queue drainer), reported but not alerted on: POST /api/ai/ch
 ## What this window did not cover
 
 22 stories ran against 60 endpoints; 0 steps ended blocked and are listed above as blocked, not as passing. Modules with no story yet are not exercised by this window.
+
+## What these totals exclude (note added 2026-12-26T08:29Z)
+
+Run 51920459541 (schedule, main) died inside a host restart window between 08:15:24Z and 08:17:46Z, when POST /api/identity/auth/login was answered 503 "Diagnostic restart, back in a moment." The old process was killed by the memory guard at 08:17:37Z (working set 438 MB against the 256 MB plan) and the site answered 502/503 until a new process came up at 08:19:14Z. That run's 139 requests are NOT in the totals above, and it is not counted among the four bursts. The numbers above are unchanged; this note records what they exclude.

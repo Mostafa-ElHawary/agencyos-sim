@@ -1,4 +1,5 @@
 {
+  "note": "Run 51920459541 (schedule, main) died inside a host restart window between 08:15:24Z and 08:17:46Z, when POST /api/identity/auth/login was answered 503 \"Diagnostic restart, back in a moment.\" The old process was killed by the memory guard at 08:17:37Z (working set 438 MB against the 256 MB plan) and the site answered 502/503 until a new process came up at 08:19:14Z. That run's 139 requests are NOT in the totals above, and it is not counted among the four bursts. The numbers above are unchanged; this note records what they exclude.",
   "generated_at": "2026-12-26T08:22:12.376240+00:00",
   "window_hours": 24,
   "bursts": 4,
