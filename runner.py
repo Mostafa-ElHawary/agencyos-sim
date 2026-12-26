@@ -252,6 +252,7 @@ class Recorder:
             "errors": sum(1 for e in evs if e.get("error")),
             "expected": sum(1 for e in evs if e.get("expected_refusal")),
             "recovered": sum(1 for e in evs if e.get("recovered")),
+            "restart_hits": sum(1 for e in evs if e.get("host_restart")),
             "wall_seconds": round(time.time() - self.started, 1),
             "events": evs,
         }
@@ -398,7 +399,8 @@ class Api:
                 label=label or "", response=scrub(body) if err else "",
                 actor=actor or "", role=role or "", obj=obj or "", company=company or "",
                 agency_id=agency or "",
-                name=name or "", detail=detail or "", expected_refusal=expected_refusal)
+                name=name or "", detail=detail or "", expected_refusal=expected_refusal,
+                host_restart=is_host_restart({"status": status, "response": body}))
         # no per-response console line: the closing summary carries the count
         if label:
             with self.lock:
@@ -4320,7 +4322,9 @@ def stats_for(events: list[dict]) -> dict:
     for ep, evs in by.items():
         warm = [e for e in evs if not e.get("cold")]
         lat = [e["ms"] for e in warm if e.get("status")]
-        errs = [e for e in evs if e.get("error")]
+        # a response that says the host was restarting is not this endpoint failing;
+        # it is counted in n (the request happened) but not in errors.
+        errs = [e for e in evs if e.get("error") and not e.get("host_restart")]
         out[ep] = {
             "n": len(evs),
             "errors": len(errs),
@@ -4486,10 +4490,18 @@ def build_report(state_dir: Path, hours: int = 24, counts: dict | None = None,
     return {
         "generated_at": now.isoformat(),
         "window_hours": hours,
-        "bursts": sum(1 for e in hist if datetime.fromisoformat(e["started_at"]) >= win_start),
+        "bursts": sum(1 for e in hist if datetime.fromisoformat(e["started_at"]) >= win_start
+                      and not e.get("cut_short")),
+        "cut_short_bursts": sum(1 for e in hist if datetime.fromisoformat(e["started_at"]) >= win_start
+                                and e.get("cut_short")),
+        "restarts": [{"at": (e.get("ts") or "")[:16], "status": e.get("status"),
+                      "endpoint": e.get("endpoint"), "body": (e.get("response") or "")[:140],
+                      "company": e.get("company") or ""}
+                     for e in cur if e.get("host_restart")],
         "requests": len([e for e in cur if e.get("endpoint") not in PROVIDER_DEPENDENT]),
         "writes": sum(1 for e in cur if e.get("write")),
-        "error_rate": round(sum(1 for e in cur if e.get("error")) / len(cur), 3) if cur else 0.0,
+        "error_rate": round(sum(1 for e in cur if e.get("error") and not e.get("host_restart"))
+                            / len(cur), 3) if cur else 0.0,
         "cold_starts": cold_starts,
         "endpoints": cur_stats,
         "previous": prev_stats,
@@ -4527,10 +4539,25 @@ def build_report(state_dir: Path, hours: int = 24, counts: dict | None = None,
 
 def report_markdown(rep: dict) -> str:
     lines = [f"# AgencyOS simulation report - {rep['generated_at'][:16]}Z", ""]
-    lines.append(f"Window: last {rep['window_hours']}h - {rep['bursts']} bursts, "
+    cut = rep.get("cut_short_bursts") or 0
+    lines.append(f"Window: last {rep['window_hours']}h - {rep['bursts']} bursts"
+                 + (f" (+{cut} cut short by a host restart)" if cut else "") + ", "
                  f"{rep['requests']} requests ({rep['writes']} writes), "
                  f"error rate {rep['error_rate']*100:.1f}%, cold starts {rep['cold_starts']}")
     lines.append("")
+    if rep.get("restarts"):
+        lines.append("## Host restarts (not endpoint errors)")
+        lines.append("")
+        for r in rep["restarts"][:20]:
+            who = f" in {r['company']}" if r.get("company") else ""
+            lines.append(f"- {r['at']}Z - HTTP {r['status']} on `{r['endpoint']}`{who}: "
+                         f"{r['body'].strip() or 'no body'}")
+        if cut:
+            lines.append("")
+            lines.append(f"{cut} burst(s) in this window died inside a restart window. They are "
+                         "counted above as cut short, not as bursts; their requests still count as "
+                         "volume, but a restart response is not read as an endpoint error.")
+        lines.append("")
     if rep.get("known_broken"):
         lines.append("## Still broken (product side, not the harness)")
         lines.append("")
@@ -4741,6 +4768,25 @@ def is_deploy_page(e: dict) -> bool:
         return False
     body = (e.get("response") or "").lower()
     return any(m in body for m in DEPLOY_MARKERS)
+
+
+RESTART_MARKERS = DEPLOY_MARKERS + ("diagnostic restart", "back in a moment",
+                                    "restarting", "restart in progress")
+
+
+def is_host_restart(e: dict) -> bool:
+    """A 502/503 that says the host is restarting, not that the app failed.
+
+    is_deploy_page stays exactly as it is: that one decides what stops counting as
+    an endpoint error. This is the record. A restart window is a fact about the host,
+    and the report has to name it even though the filter above keeps it out of
+    new_errors - on 2026-12-26 a restart ate a whole burst and the rollup read it as
+    a 0.5% error rate with nothing else to show for it.
+    """
+    if e.get("status") not in (502, 503):
+        return False
+    body = (e.get("response") or "").lower()
+    return any(m in body for m in RESTART_MARKERS)
 
 
 UNEXPLAINED_WALL_S = 900      # a run this much longer than usual needs an explanation
@@ -5555,6 +5601,16 @@ def main(argv: list[str]) -> int:
         traceback.print_exc()
 
     summ = REC.summary()
+    if info.get("fatal"):
+        hit = next((e for e in reversed(REC.events) if e.get("host_restart")), None)
+        if hit:
+            # the run died because the host was restarting: say so here, because a burst
+            # that dies this way never gets to write its own report, and the daily only
+            # sees what the state cache carried.
+            info["cut_short"] = "host restart"
+            print(f"host restart: {hit.get('status')} on {hit.get('endpoint')} "
+                  f"({(hit.get('response') or '')[:100]!r}) - this burst is cut short by a "
+                  f"restart, not by a product failure")
     if UNLICENSED:
         info["unlicensed"] = dict(UNLICENSED)
         info["degraded"] = True
