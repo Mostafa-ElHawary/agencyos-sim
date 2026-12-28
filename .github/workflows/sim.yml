@@ -86,6 +86,9 @@ concurrency:
 
 permissions:
   contents: write
+  # the daily reads every run's published history entry through the API, which
+  # is the one thing the cache cannot be trusted with (see scripts/merge_history.py)
+  actions: read
 
 env:
   SIM_BASE_URL: ${{ secrets.SIM_BASE_URL || 'https://agencyos-test.runasp.net' }}
@@ -242,6 +245,31 @@ jobs:
             --file run.json --file probe.json --file seed.json --file narrative.md \
             --file run-report.md
 
+      # The history entry this run wrote, published where the daily can always
+      # read it. The Actions cache is branch-scoped and a run that dies before its
+      # post step saves nothing, so on 2026-12-28 the day lost 420 requests and on
+      # 26 Dec it lost 139. An artifact is repo-scoped and if: always() means a
+      # burst that dies still publishes what it recorded.
+      - name: Publish history entry
+        if: always()
+        run: |
+          if [ -f state/history.jsonl ]; then
+            mkdir -p history
+            tail -n 1 state/history.jsonl > history/history-entry.jsonl
+            echo "published $(wc -c < history/history-entry.jsonl) bytes"
+          else
+            echo "no state/history.jsonl in this run"
+          fi
+
+      - name: Upload history entry
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sim-history-${{ github.run_id }}
+          path: history/
+          if-no-files-found: ignore
+          retention-days: 30
+
       # Per-run reports ride as workflow artifacts: 24 commits a day would bury
       # the repo history. Only the 07:10 daily rollup is committed (see the
       # daily job), which is the record that has to outlive the artifact window.
@@ -268,6 +296,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # The cache is a fast path, not the record. Merge every entry a run
+      # published in the window, so the day reads complete even when the restore
+      # came back stale or a burst died before saving.
+      - name: Merge published history
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python scripts/merge_history.py --state-dir state --hours 48 \
+            --repo "${{ github.repository }}"
+
       - name: Daily report
         run: |
           DIR="reports/$(date -u +%F)/${{ github.run_id }}"
