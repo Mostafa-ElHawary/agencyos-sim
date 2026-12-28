@@ -1,0 +1,18 @@
+{
+  "run_id": "52280722291",
+  "run_number": "524",
+  "run_attempt": "1",
+  "workflow": "sim",
+  "job": "daily",
+  "event": "workflow_dispatch",
+  "mode": "report",
+  "ref": "fix/soak-history-artifacts",
+  "sha": "02cf7a80d5fe1177478b8c72400c527181afe7cd",
+  "written_at": "2026-12-28T10:59:23.152456+00:00",
+  "files": [
+    "report.json",
+    "report.md"
+  ],
+  "alert_count": 0,
+  "alerts": []
+}
