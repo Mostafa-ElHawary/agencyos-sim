@@ -1,0 +1,43 @@
+{
+  "run_id": "52530723585",
+  "run_number": "553",
+  "run_attempt": "1",
+  "workflow": "sim",
+  "job": "daily",
+  "event": "schedule",
+  "mode": "report",
+  "ref": "main",
+  "sha": "051b6b6df837775ef0b9160699221af5c212d1bf",
+  "written_at": "2026-12-29T13:28:16.422873+00:00",
+  "files": [
+    "alert.json",
+    "alert.md",
+    "report.json",
+    "report.md"
+  ],
+  "alert_count": 22,
+  "alerts": [
+    "p95 doubled: POST /api/finance/invoices/{id}/send 433ms -> 879ms (x2.03)",
+    "p95 doubled: GET /api/tasks 459ms -> 936ms (x2.04)",
+    "p95 doubled: GET /api/content/kanban 525ms -> 1403ms (x2.67)",
+    "new error: POST /api/ai/chat | 0 |  (x6)",
+    "new error: GET /api/crm/client-portal/requests | 500 | Internal Server Error (x2)",
+    "new error: GET /api/crm/client-portal/access | 500 | Internal Server Error (x1)",
+    "new error: GET /api/subscriptions/me | 500 | Internal Server Error (x1)",
+    "new error: GET /api/subscriptions/plans | 500 | Internal Server Error (x1)",
+    "new error: GET /api/subscriptions/my-modules | 401 |  (x1)",
+    "new error: GET /api/identity/profile/settings | 500 | Internal Server Error (x2)",
+    "new error: GET /api/hr/employees | 500 | Internal Server Error (x2)",
+    "new error: GET /api/hr/settings | 500 | Internal Server Error (x2)",
+    "new error: GET /api/hr/leaves | 500 | Internal Server Error (x2)",
+    "new error: GET /api/hr/attendance | 500 | Internal Server Error (x2)",
+    "new error: PUT /api/tenant/agencies/{id}/team-members/{id}/permission-overrides | 500 | Internal Server Error (x2)",
+    "new error: GET /api/crm/client-portal/me | 403 | WORKSPACE_ACCESS_UNVERIFIED (x1)",
+    "new error: GET /api/crm/client-portal/tasks | 500 | Internal Server Error (x1)",
+    "new error: GET /api/finance/portal/invoices | 500 | Internal Server Error (x1)",
+    "new error: GET /api/subscriptions/my-overview | 503 | Security policy temporarily unavailable (x1)",
+    "new error: GET /api/subscriptions/plans | 500 |  (x1)",
+    "new error: GET /api/subscriptions/my-modules | 500 | Internal Server Error (x1)",
+    "new error: GET /api/identity/context | 503 | Security policy temporarily unavailable (x1)"
+  ]
+}
