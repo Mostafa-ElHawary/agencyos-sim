@@ -1,0 +1,40 @@
+{
+  "run_id": "52454598498",
+  "run_number": "542",
+  "run_attempt": "1",
+  "workflow": "sim",
+  "job": "daily",
+  "event": "workflow_dispatch",
+  "mode": "report",
+  "ref": "main",
+  "sha": "051b6b6df837775ef0b9160699221af5c212d1bf",
+  "written_at": "2026-12-29T05:12:36.580214+00:00",
+  "files": [
+    "alert.json",
+    "alert.md",
+    "report.json",
+    "report.md"
+  ],
+  "alert_count": 19,
+  "alerts": [
+    "new error: POST /api/ai/chat | 0 |  (x6)",
+    "new error: GET /api/crm/client-portal/requests | 500 | Internal Server Error (x2)",
+    "new error: GET /api/crm/client-portal/access | 500 | Internal Server Error (x1)",
+    "new error: GET /api/subscriptions/me | 500 | Internal Server Error (x1)",
+    "new error: GET /api/subscriptions/plans | 500 | Internal Server Error (x1)",
+    "new error: GET /api/subscriptions/my-modules | 401 |  (x1)",
+    "new error: GET /api/identity/profile/settings | 500 | Internal Server Error (x2)",
+    "new error: GET /api/hr/employees | 500 | Internal Server Error (x2)",
+    "new error: GET /api/hr/settings | 500 | Internal Server Error (x2)",
+    "new error: GET /api/hr/leaves | 500 | Internal Server Error (x2)",
+    "new error: GET /api/hr/attendance | 500 | Internal Server Error (x2)",
+    "new error: PUT /api/tenant/agencies/{id}/team-members/{id}/permission-overrides | 500 | Internal Server Error (x2)",
+    "new error: GET /api/crm/client-portal/me | 403 | WORKSPACE_ACCESS_UNVERIFIED (x1)",
+    "new error: GET /api/crm/client-portal/tasks | 500 | Internal Server Error (x1)",
+    "new error: GET /api/finance/portal/invoices | 500 | Internal Server Error (x1)",
+    "new error: GET /api/subscriptions/my-overview | 503 | Security policy temporarily unavailable (x1)",
+    "new error: GET /api/subscriptions/plans | 500 |  (x1)",
+    "new error: GET /api/subscriptions/my-modules | 500 | Internal Server Error (x1)",
+    "new error: GET /api/identity/context | 503 | Security policy temporarily unavailable (x1)"
+  ]
+}
